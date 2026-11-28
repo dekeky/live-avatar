@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>形象管理 · 实时数字人口播台</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261128n">
+  <script defer src="/static/characters.js?v=20261128i"></script>
+</head>
+<body>
+  <main class="studio">
+    <header class="masthead">
+      <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <h1>实时数字人口播台</h1>
+      <nav class="site-nav" aria-label="栏目">
+        <a href="/">口播台</a>
+        <span aria-current="page">形象管理</span>
+      </nav>
+    </header>
+
+    <section class="card roster-card">
+      <div class="roster-toolbar">
+        <h2>形象</h2>
+        <button id="new-character" class="secondary" type="button">新建形象</button>
+      </div>
+      <form id="character-form" hidden>
+        <input id="character-id" type="hidden">
+        <div class="field">
+          <label for="character-name">名称</label>
+          <input id="character-name" type="text" maxlength="40" required autocomplete="off">
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label for="idle-file">静态视频（未工作）</label>
+            <input id="idle-file" type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v">
+          </div>
+          <div class="field">
+            <label for="work-file">动态视频（工作）</label>
+            <input id="work-file" type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v">
+          </div>
+        </div>
+        <small>上传未工作的静态视频和工作时的动态视频（MP4、WebM 或 MOV，每段最大 80 MB）。系统会抽出动态视频第一帧，再由你框选数字人头部。</small>
+        <div class="actions">
+          <button id="save-character" class="primary" type="submit">保存形象</button>
+          <button id="cancel-character" class="secondary" type="button">取消</button>
+        </div>
+      </form>
+      <div id="crop-panel" class="crop-panel" hidden>
+        <p>拖动选框移动，拖角或边缩放。口型只生成框内头部，再循环贴回动态视频每一帧。</p>
+        <div id="crop-stage" class="crop-stage">
+          <img id="crop-image" alt="动态视频起始帧">
+          <div id="crop-box" hidden>
+            <span class="crop-grid" aria-hidden="true"></span>
+            <span class="crop-handle" data-handle="nw"></span>
+            <span class="crop-handle" data-handle="n"></span>
+            <span class="crop-handle" data-handle="ne"></span>
+            <span class="crop-handle" data-handle="e"></span>
+            <span class="crop-handle" data-handle="se"></span>
+            <span class="crop-handle" data-handle="s"></span>
+            <span class="crop-handle" data-handle="sw"></span>
+            <span class="crop-handle" data-handle="w"></span>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="save-crop" class="primary" type="button">完成框选</button>
+          <button id="cancel-crop" class="secondary" type="button">取消</button>
+        </div>
+      </div>
+      <p id="error" class="error" role="alert" hidden></p>
+      <p id="empty" class="empty-roster">还没有形象。上传未工作的静态视频和工作时的动态视频。</p>
+      <ul id="character-list" class="roster"></ul>
+    </section>
+  </main>
+</body>
+</html>

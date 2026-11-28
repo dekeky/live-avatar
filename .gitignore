@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv*/
+.deploy/
+models/
+vendor/
+data/
+.superpowers/
+.env
+*.zip
+.rtc-library-*/
+scripts/_*.py

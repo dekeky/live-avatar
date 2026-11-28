@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>实时数字人口播台</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261128n">
+  <script defer src="/static/studio.js?v=20261128n"></script>
+</head>
+<body>
+  <main class="studio">
+    <header class="masthead">
+      <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <h1>实时数字人口播台</h1>
+      <nav class="site-nav" aria-label="栏目">
+        <span aria-current="page">口播台</span>
+        <a href="/characters">形象管理</a>
+      </nav>
+      <p class="mode" id="mode" hidden></p>
+    </header>
+
+    <div class="workspace">
+      <section class="card script-card" aria-labelledby="script-heading">
+        <div class="card-heading"><h2 id="script-heading">口播设置</h2></div>
+        <form id="script-form">
+          <div class="field">
+            <div class="label-row">
+              <label for="script">口播文稿</label>
+              <input id="script-file" type="file" accept=".txt,text/plain" hidden>
+              <button type="button" id="import-script" class="text-button" disabled>导入 TXT</button>
+            </div>
+            <div class="editor">
+              <textarea id="script" placeholder="输入数字人要朗读的文字…" maxlength="3000" required>大家好，欢迎来到实时数字人口播台。输入一段文字，即可生成语音和同步口型。</textarea>
+              <output id="character-count" for="script"></output>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="field"><label for="speaker">音色</label><select id="speaker" disabled></select></div>
+            <div class="field"><label for="language">语言</label><select id="language" disabled></select></div>
+          </div>
+          <div class="field">
+            <label for="character">形象</label>
+            <select id="character" disabled></select>
+            <small>在形象管理中添加并框选头部。不选则使用默认头像。</small>
+          </div>
+          <div class="actions">
+            <button id="start" class="primary" type="submit" disabled><span class="play-icon" aria-hidden="true"></span>开始口播</button>
+            <button id="stop" class="secondary" type="button" disabled><span class="stop-icon" aria-hidden="true"></span>停止</button>
+          </div>
+          <p id="error" class="error" role="alert" hidden></p>
+        </form>
+      </section>
+
+      <section class="card preview-card" aria-labelledby="preview-heading">
+        <div class="card-heading">
+          <h2 id="preview-heading">实时预览</h2>
+          <p id="status" class="status" data-stage="idle" aria-live="polite"><span></span><b>等待口播</b></p>
+        </div>
+        <div class="viewport" id="viewport" role="button" tabindex="0" aria-label="点击建立实时预览">
+          <div class="portrait-stage" id="portrait-stage">
+            <video id="video" aria-label="数字人实时画面" autoplay playsinline hidden></video>
+            <p id="placeholder">点击建立实时预览</p>
+          </div>
+        </div>
+        <div class="preview-footer"><span id="frame-rate">等待视频流</span><output id="clock" aria-label="已播放时间">00:00</output></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
