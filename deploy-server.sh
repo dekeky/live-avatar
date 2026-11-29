@@ -2,12 +2,6 @@
 set -euo pipefail
 
 project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-if [[ -f "$project_dir/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "$project_dir/.env"
-  set +a
-fi
 deploy_dir="$project_dir/.deploy"
 flash_env="$deploy_dir/flash"
 tts_env="$deploy_dir/tts"
@@ -21,7 +15,6 @@ qwen_weights="${QWEN_TTS_MODEL:-$project_dir/models/${qwen_id##*/}}"
 tts_port="${TTS_PORT:-8021}"
 web_port="${AVATAR_PORT:-8000}"
 web_host="${AVATAR_HOST:-127.0.0.1}"
-startup_timeout="${AVATAR_STARTUP_TIMEOUT:-300}"
 torch_index='https://download.pytorch.org/whl/cu128'
 
 fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
@@ -116,8 +109,8 @@ service_pid() {
 }
 
 wait_ready() {
-  local pid=$1 url=$2 deadline=$((SECONDS + startup_timeout))
-  while ((SECONDS < deadline)); do
+  local pid=$1 url=$2 attempt
+  for ((attempt=0; attempt<45; attempt++)); do
     kill -0 "$pid" 2>/dev/null || return 1
     if curl --noproxy '*' --max-time 1 --fail --silent "$url" >/dev/null; then
       return 0
@@ -127,94 +120,61 @@ wait_ready() {
   return 1
 }
 
-health_host() {
-  local host=$1
-  [[ "$host" != 0.0.0.0 ]] || host=127.0.0.1
-  [[ "$host" != :: ]] || host=::1
-  [[ "$host" != *:* ]] || host="[$host]"
-  printf '%s\n' "$host"
-}
-
-require_install() {
-  [[ -x "$flash_python" && -x "$tts_python" ]] || fail '先执行: bash deploy-server.sh install'
-  [[ -d "$flash_weights/Model_Lite" && -d "$flash_weights/VAE_LTX" && -d "$wav2vec_weights" ]] || fail '缺少 FlashHead 权重，请先 install。'
+start_services() {
+  local tts_pid web_pid check_host
+  [[ -x "$flash_python" && -x "$tts_python" ]] || fail 'Run bash deploy-server.sh install first.'
+  [[ -d "$flash_weights/Model_Lite" && -d "$flash_weights/VAE_LTX" && -d "$wav2vec_weights" ]] || fail 'FlashHead weights are missing. Run install first.'
   if [[ -z "${QWEN_TTS_MODEL:-}" && ! -f "$qwen_weights/config.json" ]]; then
-    fail '缺少 Qwen3-TTS 权重，请先 install。'
+    fail 'Qwen3-TTS weights are missing. Run install first.'
   fi
-}
+  if service_pid tts "$tts_python" avatar.tts_worker:app >/dev/null || service_pid web "$flash_python" avatar.app:app >/dev/null; then
+    fail 'A managed service is already running. Use status or stop first.'
+  fi
 
-start_tts() {
-  local tts_pid
-  require_install
-  if service_pid tts "$tts_python" avatar.tts_worker:app >/dev/null; then
-    fail 'TTS 已在运行。先 stop-tts 或 status。'
-  fi
+  check_host="$web_host"
+  [[ "$check_host" != 0.0.0.0 ]] || check_host=127.0.0.1
+  [[ "$check_host" != :: ]] || check_host=::1
+  [[ "$check_host" != *:* ]] || check_host="[$check_host]"
   if curl --noproxy '*' --max-time 1 --silent "http://127.0.0.1:$tts_port/" >/dev/null; then
-    fail "端口 $tts_port 已被占用。"
+    fail "An HTTP service is already listening on TTS_PORT $tts_port."
   fi
-  nohup env PATH="$tts_env/bin:$PATH" CUDA_VISIBLE_DEVICES="${TTS_GPU:-0}" \
-    QWEN_TTS_MODEL="$qwen_weights" QWEN_TTS_DEVICE="${QWEN_TTS_DEVICE:-cuda:0}" \
-    QWEN_TTS_CHUNK_SIZE="${QWEN_TTS_CHUNK_SIZE:-8}" \
+  if curl --noproxy '*' --max-time 1 --silent "http://$check_host:$web_port/" >/dev/null; then
+    fail "An HTTP service is already listening on AVATAR_PORT $web_port."
+  fi
+
+  nohup env PATH="$tts_env/bin:$PATH" CUDA_VISIBLE_DEVICES="${TTS_GPU:-0}" QWEN_TTS_MODEL="$qwen_weights" \
     "$tts_python" -m uvicorn avatar.tts_worker:app --host 127.0.0.1 --port "$tts_port" --workers 1 \
     > "$deploy_dir/tts.log" 2>&1 </dev/null 9>&- &
   tts_pid=$!
   printf '%s\n' "$tts_pid" > "$deploy_dir/tts.pid"
   if ! wait_ready "$tts_pid" "http://127.0.0.1:$tts_port/health" || ! service_pid tts "$tts_python" avatar.tts_worker:app >/dev/null; then
     kill "$tts_pid" 2>/dev/null || true
-    fail "TTS 启动失败。见 $deploy_dir/tts.log"
+    fail "TTS service failed to start. See $deploy_dir/tts.log"
   fi
-  printf 'TTS ready  http://127.0.0.1:%s/health  log %s/tts.log\n' "$tts_port" "$deploy_dir"
-}
 
-start_avatar() {
-  local web_pid check_host
-  require_install
-  if service_pid web "$flash_python" avatar.app:app >/dev/null; then
-    fail '口播台已在运行。先 stop-avatar 或 status。'
-  fi
-  check_host=$(health_host "$web_host")
-  if curl --noproxy '*' --max-time 1 --silent "http://$check_host:$web_port/" >/dev/null; then
-    fail "端口 $web_port 已被占用。"
-  fi
-  if ! curl --noproxy '*' --max-time 2 --fail --silent "http://127.0.0.1:$tts_port/health" >/dev/null; then
-    fail 'TTS 未就绪。先执行: bash deploy-server.sh start-tts'
-  fi
   nohup env PATH="$flash_env/bin:$PATH" CUDA_VISIBLE_DEVICES="${FLASHHEAD_GPU:-0}" \
     FLASHHEAD_DIR="$flash_repo" FLASHHEAD_CKPT="$flash_weights" FLASHHEAD_WAV2VEC="$wav2vec_weights" \
     AVATAR_HOST="$web_host" AVATAR_PORT="$web_port" AVATAR_TTS_URL="http://127.0.0.1:$tts_port" \
-    AVATAR_RTC_PUBLIC_IP="${AVATAR_RTC_PUBLIC_IP:-}" \
-    AVATAR_RTC_UDP_PORT_MIN="${AVATAR_RTC_UDP_PORT_MIN:-50000}" \
-    AVATAR_RTC_UDP_PORT_MAX="${AVATAR_RTC_UDP_PORT_MAX:-51000}" \
     no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}" \
     bash "$project_dir/scripts/run-avatar.sh" > "$deploy_dir/web.log" 2>&1 </dev/null 9>&- &
   web_pid=$!
   printf '%s\n' "$web_pid" > "$deploy_dir/web.pid"
   if ! wait_ready "$web_pid" "http://$check_host:$web_port/api/config" || ! service_pid web "$flash_python" avatar.app:app >/dev/null; then
-    kill "$web_pid" 2>/dev/null || true
-    fail "口播台启动失败。见 $deploy_dir/web.log"
+    kill "$web_pid" "$tts_pid" 2>/dev/null || true
+    fail "Web service failed to start. See $deploy_dir/web.log"
   fi
-  printf 'Avatar ready  http://%s:%s  log %s/web.log\n' "$check_host" "$web_port" "$deploy_dir"
+  printf 'Web http://%s:%s\nTTS http://127.0.0.1:%s/health\nLogs %s/{web,tts}.log\n' "$check_host" "$web_port" "$tts_port" "$deploy_dir"
 }
 
-start_services() {
-  start_tts
-  start_avatar
-}
-
-stop_named() {
+report_service() {
   local service=$1 pid
   if pid=$(service_pid "$@"); then
-    kill "$pid" 2>/dev/null || true
-    printf '%s stopping (PID %s)\n' "$service" "$pid"
-  else
-    printf '%s stopped\n' "$service"
-  fi
-}
-
-status_named() {
-  local service=$1 pid
-  if pid=$(service_pid "$@"); then
-    printf '%s running (PID %s)\n' "$service" "$pid"
+    if [[ "$action" == stop ]]; then
+      kill "$pid"
+      printf '%s stopping (PID %s)\n' "$service" "$pid"
+    else
+      printf '%s running (PID %s)\n' "$service" "$pid"
+    fi
   else
     printf '%s stopped\n' "$service"
   fi
@@ -223,15 +183,12 @@ status_named() {
 cd -- "$project_dir"
 action="${1:-}"
 case "$action" in
-  install|start|start-tts|start-avatar|stop|stop-tts|stop-avatar|status)
+  install|start|stop|status)
     mkdir -p "$deploy_dir"
     exec 9>"$deploy_dir/command.lock"
     flock -n 9 || fail 'Another deployment command is running.'
     ;;
-  *)
-    printf 'Usage: bash deploy-server.sh {install|start|start-tts|start-avatar|stop|stop-tts|stop-avatar|status}\n' >&2
-    exit 2
-    ;;
+  *) printf 'Usage: bash deploy-server.sh {install|start|stop|status}\n' >&2; exit 2 ;;
 esac
 
 case "$action" in
@@ -242,16 +199,8 @@ case "$action" in
     install_dependencies
     ;;
   start) start_services ;;
-  start-tts) start_tts ;;
-  start-avatar) start_avatar ;;
-  stop)
-    stop_named web "$flash_python" avatar.app:app
-    stop_named tts "$tts_python" avatar.tts_worker:app
-    ;;
-  stop-tts) stop_named tts "$tts_python" avatar.tts_worker:app ;;
-  stop-avatar) stop_named web "$flash_python" avatar.app:app ;;
-  status)
-    status_named web "$flash_python" avatar.app:app
-    status_named tts "$tts_python" avatar.tts_worker:app
+  stop|status)
+    report_service web "$flash_python" avatar.app:app
+    report_service tts "$tts_python" avatar.tts_worker:app
     ;;
 esac

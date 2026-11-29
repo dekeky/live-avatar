@@ -4,9 +4,11 @@ __pycache__/
 .deploy/
 models/
 vendor/
-data/
-.superpowers/
 .env
-*.zip
-.rtc-library-*/
-scripts/_*.py
+.env.*
+!.env.example
+data/
+logs/
+/web/agent-avatar/AgentAvatarExtension*.zip
+/web/desktop-installers/*.dmg
+/web/desktop-installers/*.exe

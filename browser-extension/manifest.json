@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extensionName__",
+  "version": "0.4.3",
+  "description": "__MSG_extensionDescription__",
+  "default_locale": "zh_CN",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0FhcxRteAefaqq54U18pBNCnigYPLi9hPNRRwqbBoa4uMNedwz0a5aQcAnhO9A0D5Vi4k8mnwbuK/jiaJvLUr3FjqfKPu7U7g/H57T38hVUvK01zvFMZLda/0mMzqLkzu4/B+HIWoZeupEl+im0riY62EcCjtdE96ePsl5ttwFo+MgsJWlvrClXaYQ4p4pILlR3EWmIRrMPRWyoXKtKuBpqUpxOW0mc7YIP/cHX3N4spHVAztUxOeC0uC2S1KFQuzWMD1D6bMKt/d7RXsOADEEIpoS+zBdHZkP6sTQJkeP9PrTzp5njjw3YDU3WhhiSKJjEsVhJF3KU3XNFS9ZnqfQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://117.50.185.158/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "icons": {
+    "16": "icons/avatar-16.png",
+    "32": "icons/avatar-32.png",
+    "48": "icons/avatar-48.png",
+    "128": "icons/avatar-128.png"
+  },
+  "action": {
+    "default_title": "__MSG_actionTitle__",
+    "default_popup": "management.html"
+  },
+  "options_ui": {
+    "page": "management.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://finclaw.chat/*",
+        "https://chatgpt.com/*",
+        "https://chat.deepseek.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
+  ]
+}

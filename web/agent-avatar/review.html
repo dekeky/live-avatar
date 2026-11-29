@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Digital avatar review</title>
+  <link rel="stylesheet" href="./extension.css?v=2">
+  <style>
+    label { display: block; margin-bottom: 8px; }
+    textarea { display: block; width: 100%; margin-bottom: 12px; padding: 12px; font: inherit; }
+    .messages { min-height: 150px; margin: 24px 0; }
+    .messages p { margin-bottom: 10px; }
+    [data-message-role="user"] { font-weight: 650; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Digital avatar review</h1>
+    <p>This page generates a scripted reply for testing. To enable the avatar, select
+      「检测当前网页」 (Detect this page) and 「加入并启用」 (Add and enable) in the extension.</p>
+    <section class="messages" id="messages" aria-label="Sample conversation">
+      <p data-message-role="user">演播示例</p>
+      <p data-message-role="assistant">准备就绪。请发送下面的测试消息。</p>
+    </section>
+    <form id="form">
+      <label for="prompt">Test message</label>
+      <textarea id="prompt" rows="2" required>请播报这条测试回复</textarea>
+      <button class="primary" id="send" type="submit" aria-label="Send message">Send message</button>
+    </form>
+    <p class="support" id="status" role="status">Ready</p>
+  </main>
+  <script>
+    const messages = document.getElementById('messages');
+    const questionInput = document.getElementById('prompt');
+    const send = document.getElementById('send');
+    const statusText = document.getElementById('status');
+    function addMessage(role, text) {
+      const message = document.createElement('p');
+      message.dataset.messageRole = role;
+      message.textContent = text;
+      messages.append(message);
+      return message;
+    }
+
+    document.getElementById('form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!questionInput.value.trim() || send.disabled) return;
+      messages.replaceChildren();
+      addMessage('user', questionInput.value.trim());
+      const reply = addMessage('assistant', '你好，');
+      reply.setAttribute('aria-busy', 'true');
+      send.disabled = true;
+      statusText.textContent = 'Generating sample reply…';
+      setTimeout(() => { reply.textContent += '这是一句用于验证流式演播的测试文字。'; }, 700);
+      setTimeout(() => { reply.textContent += ' 数字人可以在文字继续生成时播报完整句子。'; }, 3500);
+      setTimeout(() => {
+        reply.textContent += ' 最后一段已经显示，测试回复生成完毕。';
+        reply.removeAttribute('aria-busy');
+        send.disabled = false;
+        statusText.textContent = 'Sample reply complete';
+      }, 10000);
+    });
+  </script>
+</body>
+</html>

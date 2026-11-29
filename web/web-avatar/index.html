@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>网页数字人</title>
+  <link rel="stylesheet" href="./page.css">
+  <script type="module" src="./page.js"></script>
+</head>
+<body>
+  <main class="studio">
+    <h1>网页数字人</h1>
+    <section class="portrait-stage" aria-label="数字人形象">
+      <div id="web-avatar" hidden>
+        <canvas id="avatar-frame" role="img" aria-label="数字人"></canvas>
+      </div>
+      <video id="video" playsinline aria-hidden="true" hidden></video>
+    </section>
+    <form id="script-form">
+      <label for="script">播报内容</label>
+      <textarea id="script" rows="5" maxlength="3000" placeholder="输入想让数字人播报的文字" required></textarea>
+      <div class="actions">
+        <button id="start" type="submit" disabled>开始播报</button>
+        <button id="stop" type="button" disabled>停止</button>
+        <button id="enable-sound" type="button" hidden>播放声音</button>
+      </div>
+      <p id="status" role="status" data-stage="loading">正在加载数字人</p>
+    </form>
+  </main>
+</body>
+</html>

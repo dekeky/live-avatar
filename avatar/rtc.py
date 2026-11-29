@@ -128,6 +128,7 @@ class RtcMedia:
         self.spoken = 0
         self.finished = False
         self.last_image = None
+        self.on_video = None
         self.last_update = None
         self.idle_frames = None
         self.idle_next = 0
@@ -376,6 +377,8 @@ class RtcMedia:
                 self.last_image = np.ascontiguousarray(chunk.video[min(index_in_chunk, len(chunk.video) - 1)])
             if self.last_image is None:
                 raise MediaStreamError
+            if self.on_video is not None:
+                self.on_video(self.last_image)
             output = VideoFrame.from_ndarray(self.last_image, format='rgb24')
 
         self.cursor[kind] += count

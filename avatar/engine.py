@@ -92,6 +92,20 @@ def _first_frame(raw: bytes) -> bytes | None:
     return _extract_frame(raw, ('0',))
 
 
+def _video_frame(raw: bytes) -> bytes | None:
+    return _extract_frame(raw, ('0.5', '0'))
+
+
+def normalize_portrait(raw: bytes) -> bytes:
+    try:
+        return _still_to_jpeg(raw)
+    except OSError:
+        frame = _video_frame(raw)
+        if not frame:
+            raise
+        return _still_to_jpeg(frame)
+
+
 def resample(audio: np.ndarray, source: int, target: int) -> np.ndarray:
     if source == target:
         return audio

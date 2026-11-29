@@ -189,21 +189,35 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/characters').json()['characters'], [])
         self.assertEqual(self.client.get(body['idleUrl']).status_code, 404)
 
+    def test_character_manager_has_its_own_page_with_downloads_above_the_form(self):
+        studio = self.client.get('/')
+        catalog = self.client.get('/characters')
+        self.assertEqual(studio.status_code, 200)
+        self.assertEqual(catalog.status_code, 200)
+        self.assertIn('id="viewport"', studio.text)
+        self.assertNotIn('id="character-form"', studio.text)
+        for element in ('character-form', 'idle-file', 'work-file', 'crop-panel', 'character-list'):
+            self.assertIn(f'id="{element}"', catalog.text)
+        form_at = catalog.text.index('id="character-form"')
+        self.assertLess(catalog.text.index('/static/agent-avatar/index.html'), form_at)
+        self.assertLess(catalog.text.index('/static/agent-avatar/AgentAvatarExtension.zip'), form_at)
+
     def test_config_includes_video_limits(self):
         config = self.client.get('/api/config')
         self.assertEqual(config.status_code, 200, config.text)
         self.assertEqual(config.json()['maxVideo'], MAX_VIDEO)
 
     def test_session_unknown_character_id(self):
-        with self.client.websocket_connect('/ws/session') as socket:
-            socket.send_text(json.dumps({
-                'type': 'offer',
-                'sdp': 'v=0',
-                'character_id': 'deadbeef',
-            }))
-            event = socket.receive_json()
-        self.assertEqual(event.get('type'), 'error')
-        self.assertEqual(event.get('message'), '找不到该形象。')
+        for endpoint in ('/ws/session', '/ws/agent-session'):
+            with self.subTest(endpoint=endpoint), self.client.websocket_connect(endpoint) as socket:
+                socket.send_text(json.dumps({
+                    'type': 'offer',
+                    'sdp': 'v=0',
+                    'character_id': 'deadbeef',
+                }))
+                event = socket.receive_json()
+                self.assertEqual(event.get('type'), 'error')
+                self.assertEqual(event.get('message'), '找不到该形象。')
 
     def test_speak_before_preview_session(self):
         with self.client.websocket_connect('/ws/session') as socket:

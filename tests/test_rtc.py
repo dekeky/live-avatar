@@ -33,7 +33,7 @@ class StreamBufferTests(unittest.TestCase):
         media = self.media()
         media.use_idle(marked_loop(5))
         media.put_idle(2)
-        media.close_idle_cycle()
+        asyncio.run(media.splice_to_live())
         live = np.full((2, 6, 6, 3), 200, dtype=np.uint8)
         media.put(np.zeros(2 * 640, dtype=np.float32), live)
         frames = np.concatenate([chunk.video for chunk in media.chunks], axis=0)

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>数字人演播设置</title>
+  <link rel="stylesheet" href="management.css">
+  <script type="module" src="management.js"></script>
+</head>
+<body>
+  <main>
+    <h1>数字人演播</h1>
+    <p id="notice" role="status" hidden></p>
+    <section aria-labelledby="current-heading">
+      <h2 id="current-heading">当前网页</h2>
+      <p id="current-status" role="status">正在读取网页状态</p>
+      <p id="join-detail" hidden>启用后，新完成的回复会发送到数字人服务生成播报。</p>
+      <div class="actions">
+        <button id="probe" type="button" hidden>检测当前网页</button>
+        <button id="join" class="primary" type="button" hidden>加入并启用</button>
+        <button id="pause" type="button" hidden>暂停</button>
+        <button id="visibility" type="button" hidden>隐藏数字人</button>
+      </div>
+    </section>
+    <section aria-labelledby="character-label">
+      <div class="section-heading">
+        <h2><label id="character-label" for="character">播报形象</label></h2>
+        <a class="manager-link" href="https://117.50.185.158/characters" target="_blank" rel="noopener">管理形象</a>
+      </div>
+      <select id="character" aria-describedby="character-status" disabled>
+        <option>正在加载形象</option>
+      </select>
+      <p id="character-status" role="status" hidden></p>
+    </section>
+    <section aria-labelledby="voice-label">
+      <h2><label id="voice-label" for="voice">播报音色</label></h2>
+      <div class="voice-controls">
+        <select id="voice"></select>
+        <button id="preview" type="button">试听</button>
+      </div>
+      <audio id="sample" preload="none" hidden></audio>
+    </section>
+    <section aria-labelledby="sites-heading">
+      <div class="section-heading">
+        <h2 id="sites-heading">演播列表</h2>
+        <button id="add" type="button">添加网址</button>
+      </div>
+      <input id="filter" type="search" placeholder="搜索已加入的网址" aria-label="搜索已加入的网址">
+      <form id="editor" hidden>
+        <h3 id="editor-title">添加网址</h3>
+        <label>名称<input id="site-label" maxlength="48"></label>
+        <label>网址<input id="site-url" type="url" placeholder="https://example.com" required></label>
+        <p>启用后，新回复会发送到数字人服务生成播报。</p>
+        <div class="actions">
+          <button class="primary" type="submit">保存</button>
+          <button id="cancel-edit" type="button">取消</button>
+        </div>
+      </form>
+      <div id="sites"></div>
+      <p id="empty" hidden>暂无已加入的网址。</p>
+    </section>
+  </main>
+</body>
+</html>

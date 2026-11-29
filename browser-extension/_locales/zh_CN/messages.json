@@ -1,0 +1,11 @@
+{
+  "extensionName": {
+    "message": "数字人网页演播"
+  },
+  "extensionDescription": {
+    "message": "在你启用的 AI 问答网页上显示透明数字人，自动播报新完成的回答。"
+  },
+  "actionTitle": {
+    "message": "数字人演播设置"
+  }
+}

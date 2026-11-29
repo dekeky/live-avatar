@@ -1,0 +1,66 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: #111b19;
+  color: #edf5f1;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: radial-gradient(ellipse at 25% 0, #20352c, transparent 62%);
+}
+
+main {
+  max-width: 710px;
+  margin-inline: auto;
+  padding: clamp(30px, 10vh, 112px) 24px 32px;
+}
+
+.logo { display: block; margin: 0 0 8px -9px; }
+h1 { margin: 0 0 14px; font-size: clamp(27px, 6vw, 41px); }
+h2 { margin-top: 28px; font-size: 20px; }
+p, li { line-height: 1.65; }
+p { color: #c2d5cc; margin: 0 0 20px; }
+li { margin: 8px 0; }
+code { overflow-wrap: anywhere; }
+a { color: #b5efd0; }
+
+.primary, .secondary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: 9px;
+  border: 1px solid #61937a;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.primary { background: #b5efd0; color: #163328; }
+.secondary { color: #e0f2e7; }
+.primary:hover { background: #d2f9e2; }
+.secondary:hover { background: #233b30; }
+.support { margin: 16px 0 0; font-size: 0.9rem; }
+
+details {
+  margin: 20px 0;
+  padding: 15px 17px;
+  border: 1px solid #4f6b5e;
+  border-radius: 12px;
+}
+
+summary { cursor: pointer; font-weight: 650; }
+details p { margin: 14px 0 0; }
+ol { padding-left: 22px; margin-bottom: 0; color: #c2d5cc; }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+:focus-visible { outline: 2px solid #b5efd0; outline-offset: 3px; }

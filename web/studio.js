@@ -28,6 +28,11 @@ const stageNames = {
 };
 let configuration;
 let session;
+let desktop;
+let nativeDesktop;
+const desktopToken = globalThis.crypto?.getRandomValues
+  ? Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  : null;
 let characters = [];
 
 function setStage(stage) {
@@ -50,9 +55,8 @@ function setClock(seconds) {
 
 function updateControls() {
   byId('character-count').textContent = `${script.value.length} / ${script.maxLength}`;
-  const connected = !!session?.connected;
   const speaking = !!session?.speaking;
-  start.disabled = !configuration || !connected || speaking || !script.value.trim();
+  start.disabled = !configuration || speaking || !script.value.trim();
   stop.disabled = !speaking;
   speaker.disabled = language.disabled = !configuration || speaking;
   character.disabled = !configuration || speaking;
@@ -76,14 +80,45 @@ function resetPreview(message) {
 
 function fillCharacters(items) {
   characters = items;
-  const previous = character.value || localStorage.getItem('avatar.characterId') || '';
+  const previous = localStorage.getItem('avatar.characterId');
+  const initial = items.find((item) => item.crop)?.id ?? '';
   character.replaceChildren(new Option('默认头像', ''));
   for (const item of items) {
     const label = item.crop ? item.name : `${item.name}（未框选头部）`;
     character.add(new Option(label, item.id));
   }
-  character.value = [...character.options].some((option) => option.value === previous) ? previous : '';
+  character.value = [...character.options].some((option) => option.value === previous) ? previous : initial;
 }
+
+const studioSource = new URL(document.currentScript.src);
+function studioModule(name) {
+  const url = new URL(name, studioSource);
+  url.search = studioSource.search;
+  return import(url.href);
+}
+
+studioModule('./desktop-setup.js').then(({ NativeDesktop }) => {
+  nativeDesktop = new NativeDesktop({
+    token: desktopToken, connectPreview, hasCharacter: () => Boolean(selectedCharacter()?.crop),
+  });
+  nativeDesktop.setEnabled(Boolean(configuration?.desktopOverlay));
+}).catch(() => {
+  const message = byId('desktop-message');
+  message.textContent = '桌面形象加载失败，请刷新页面重试。';
+  message.hidden = false;
+});
+
+const desktopVideo = byId('desktop-video');
+studioModule('./desktop-pip.js').then(({ DesktopPreview }) => {
+  const button = byId('browser-pip-toggle');
+  button.addEventListener('click', () => byId('desktop-setup').close());
+  desktop = new DesktopPreview(button, desktopVideo, byId('browser-pip-message'), connectPreview);
+  if (configuration) desktop.setPoster(selectedCharacter()?.portraitUrl);
+  desktop.setTrack(session?.media.getVideoTracks()[0] ?? null);
+  desktop.updateButton();
+}).catch(() => {
+  byId('browser-pip-toggle').hidden = true;
+});
 
 class PreviewSession {
   constructor() {
@@ -93,8 +128,8 @@ class PreviewSession {
     this.messages = Promise.resolve();
     this.closed = false;
     this.connected = false;
-    this.connecting = true;
     this.speaking = false;
+    this.pendingSpeech = null;
   }
 
   async open(characterId) {
@@ -109,7 +144,10 @@ class PreviewSession {
         this.showVideo();
       }
     });
-    connection.addEventListener('track', ({ track }) => this.media.addTrack(track), { signal });
+    connection.addEventListener('track', ({ track }) => {
+      this.media.addTrack(track);
+      if (track.kind === 'video') desktop?.setTrack(track);
+    }, { signal });
     connection.addEventListener('connectionstatechange', () => {
       if (connection.connectionState === 'failed') this.fail('无法建立媒体直连，请重试。');
     }, { signal });
@@ -141,6 +179,7 @@ class PreviewSession {
         type: 'offer',
         sdp: connection.localDescription.sdp,
         character_id: characterId || null,
+        ...(desktopToken && configuration.desktopOverlay ? { desktop_token: desktopToken } : {}),
       }));
     }, { signal });
     socket.addEventListener('message', ({ data }) => {
@@ -170,8 +209,8 @@ class PreviewSession {
     } else if (event.type === 'meta') {
       frameRate.textContent = event.fps + ' FPS';
     } else if (event.type === 'status' || event.type === 'playback') {
-      if (event.stage === 'preview') {
-        this.connecting = false;
+      const preview = event.type === 'status' && event.stage === 'preview';
+      if (preview) {
         this.connected = true;
         this.speaking = false;
         viewport.classList.remove('is-connecting');
@@ -182,6 +221,11 @@ class PreviewSession {
       }
       setStage(event.stage);
       if (event.type === 'playback') setClock(event.seconds);
+      if (preview && this.pendingSpeech) {
+        const request = this.pendingSpeech;
+        this.pendingSpeech = null;
+        this.speak(request);
+      }
       updateControls();
     } else if (event.type === 'done') {
       setClock(event.seconds);
@@ -200,16 +244,21 @@ class PreviewSession {
   }
 
   speak(request) {
-    if (!this.connected || this.closed || this.speaking) return;
+    if (this.closed || this.speaking) return;
     this.speaking = true;
+    if (this.connected) {
+      this.socket.send(JSON.stringify({ type: 'speak', request }));
+    } else {
+      this.pendingSpeech = request;
+    }
     updateControls();
-    this.socket.send(JSON.stringify({ type: 'speak', request }));
   }
 
   cancel() {
-    if (this.socket?.readyState === WebSocket.OPEN) {
+    if (this.connected && this.socket?.readyState === WebSocket.OPEN) {
       this.socket.send(JSON.stringify({ type: 'cancel' }));
     }
+    this.pendingSpeech = null;
     this.speaking = false;
     updateControls();
   }
@@ -221,7 +270,6 @@ class PreviewSession {
   close() {
     this.closed = true;
     this.connected = false;
-    this.connecting = false;
     this.speaking = false;
     this.abort.abort();
     if (this.socket?.readyState === WebSocket.OPEN) {
@@ -232,6 +280,7 @@ class PreviewSession {
     video.pause();
     video.srcObject = null;
     video.hidden = true;
+    desktop?.setTrack(null);
     this.connection.close();
   }
 }
@@ -246,23 +295,34 @@ function dropSession(current, stage, message) {
   updateControls();
 }
 
-async function connectPreview() {
-  if (session?.connecting || session?.connected) return;
+function connectPreview() {
+  if (session || !configuration) return session;
   showError();
   setStage('connecting');
   placeholder.textContent = '正在连接…';
   viewport.classList.add('is-connecting');
   viewport.classList.remove('is-connected');
-  const current = session = new PreviewSession();
-  updateControls();
   try {
-    await current.open(character.value || null);
+    const current = session = new PreviewSession();
+    updateControls();
+    current.open(character.value || null).catch((failure) => {
+      current.fail(failure.message || '无法建立预览连接。');
+    });
+    return current;
   } catch (failure) {
-    current.fail(failure.message || '无法建立预览连接。');
+    resetPreview();
+    setStage('error');
+    showError(failure.message || '无法建立预览连接。');
   }
 }
 
 script.addEventListener('input', updateControls);
+script.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+});
 importScript.addEventListener('click', () => scriptFile.click());
 scriptFile.addEventListener('change', async () => {
   const file = scriptFile.files[0];
@@ -283,6 +343,8 @@ scriptFile.addEventListener('change', async () => {
 character.addEventListener('change', () => {
   localStorage.setItem('avatar.characterId', character.value);
   if (session) dropSession(session, 'idle');
+  desktop?.setPoster(selectedCharacter()?.portraitUrl);
+  if (desktop?.active || nativeDesktop?.active) connectPreview();
 });
 viewport.addEventListener('click', () => connectPreview());
 viewport.addEventListener('keydown', (event) => {
@@ -305,13 +367,9 @@ form.addEventListener('submit', (event) => {
     showError('请先框选数字人头部。');
     return;
   }
-  if (!session?.connected) {
-    showError('请先点击预览建立连接。');
-    return;
-  }
   showError();
   setClock(0);
-  session.speak({
+  connectPreview()?.speak({
     text: script.value.trim(),
     speaker: speaker.value,
     language: language.value,
@@ -320,23 +378,23 @@ form.addEventListener('submit', (event) => {
 
 updateControls();
 resetPreview();
-fetch('/api/config').then((response) => {
-  if (!response.ok) throw new Error('配置加载失败');
-  return response.json();
-}).then((config) => {
+Promise.all([fetch('/api/config'), fetch('/api/characters')]).then((responses) => {
+  if (responses.some((response) => !response.ok)) throw new Error('配置加载失败');
+  return Promise.all(responses.map((response) => response.json()));
+}).then(([config, payload]) => {
   configuration = config;
+  nativeDesktop?.setEnabled(Boolean(config.desktopOverlay));
   for (const voice of config.speakers) speaker.add(new Option(voice.replaceAll('_', ' '), voice));
   for (const name of config.languages) language.add(new Option(languageNames[name], name));
   script.maxLength = config.maxText;
   if (config.demo) {
     byId('mode').hidden = false;
     byId('mode').textContent = 'CPU 演示 · 合成测试音与示意画面';
+  } else if (config.voiceOnly) {
+    byId('mode').hidden = false;
+    byId('mode').textContent = '语音模式 · 口型生成暂不可用';
   }
-  return fetch('/api/characters');
-}).then((response) => {
-  if (!response.ok) throw new Error('配置加载失败');
-  return response.json();
-}).then((payload) => {
   fillCharacters(payload.characters || []);
+  desktop?.setPoster(selectedCharacter()?.portraitUrl);
   updateControls();
 }).catch(() => showError('口播服务配置获取失败，请刷新页面重试。'));

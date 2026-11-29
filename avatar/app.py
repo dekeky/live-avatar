@@ -19,7 +19,8 @@ from pydantic import ValidationError
 
 from .characters import Character, CharacterCatalog, catalog_root
 from .composite import paste_heads, still_loop
-from .engine import ROOT, DemoEngine, FlashHead, LocalQwen, SetupError, demo_portrait, jpeg, resample
+from .desktop import router as desktop_router, streams as desktop_streams
+from .engine import ROOT, DemoEngine, FlashHead, LocalQwen, SetupError, VideoSpec, demo_portrait, jpeg, resample
 from .protocol import LANGUAGES, MAX_CHARACTERS, MAX_NAME, MAX_PORTRAIT, MAX_TEXT, MAX_VIDEO, SPEAKERS, CropRequest, SessionOffer, SpeakCommand, SpeechRequest, split_script
 from .rtc import AvatarTrack, RtcMedia, advertise_sdp, create_peer
 
@@ -41,7 +42,9 @@ async def report_playback(socket: WebSocket, media: RtcMedia):
 
 class Studio:
     def __init__(self):
-        self.demo = os.environ.get('AVATAR_MODE', 'flashhead') == 'demo'
+        mode = os.environ.get('AVATAR_MODE', 'flashhead')
+        self.demo = mode == 'demo'
+        self.voice_only = mode == 'voice'
         self.video = DemoEngine() if self.demo else FlashHead()
         self.tts = self.video if self.demo else LocalQwen()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='flashhead')
@@ -102,7 +105,7 @@ class Studio:
         if loop_ready is None and paste is not None:
             loader, _x, _y, _size = paste
             loop_ready = asyncio.create_task(asyncio.to_thread(loader))
-        if portrait_ready is None:
+        if portrait_ready is None and not self.voice_only:
             portrait_ready = asyncio.create_task(self.run_video(self.video.start, portrait))
 
         async def render_chunk(samples: np.ndarray) -> bool:
@@ -113,18 +116,23 @@ class Studio:
             elif not await media.wait_for_generate_space():
                 return False
             count = math.ceil(len(samples) * spec.fps / spec.sample_rate)
-            padded = np.pad(samples, (0, spec.chunk_samples - len(samples)))
-            begin = time.perf_counter()
-            frames = await self.run_video(self.video.render, padded, count)
-            if paste is not None:
-                _loader, x, y, size = paste
+            if self.voice_only:
                 if body is None:
-                    body = await loop_ready
-                frames = paste_heads(body, frames, x, y, size, start=cursor)
-                cursor += len(frames)
-            elapsed = time.perf_counter() - begin
-            if count == spec.frames_per_chunk and elapsed > count / spec.fps:
-                logger.info('Video render %.2fs for %.2fs of video', elapsed, count / spec.fps)
+                    body = await loop_ready if loop_ready is not None else media.idle_frames
+                frames = body[(cursor + np.arange(count)) % len(body)]
+            else:
+                padded = np.pad(samples, (0, spec.chunk_samples - len(samples)))
+                begin = time.perf_counter()
+                frames = await self.run_video(self.video.render, padded, count)
+                if paste is not None:
+                    _loader, x, y, size = paste
+                    if body is None:
+                        body = await loop_ready
+                    frames = paste_heads(body, frames, x, y, size, start=cursor)
+                elapsed = time.perf_counter() - begin
+                if count == spec.frames_per_chunk and elapsed > count / spec.fps:
+                    logger.info('Video render %.2fs for %.2fs of video', elapsed, count / spec.fps)
+            cursor += len(frames)
             if media_halted(media, live=True):
                 return False
             media.put(samples, frames)
@@ -138,7 +146,8 @@ class Studio:
                 if not len(audio) or rate <= 0 or not np.isfinite(audio).all():
                     raise SetupError('Qwen3-TTS 返回了无效语音。')
                 if not started:
-                    await portrait_ready
+                    if portrait_ready is not None:
+                        await portrait_ready
                     if loop_ready is not None:
                         await loop_ready
                     await socket.send_json({'type': 'status', 'stage': 'generating'})
@@ -155,7 +164,8 @@ class Studio:
             for text in sections:
                 if not await pump(text):
                     return
-            await portrait_ready
+            if portrait_ready is not None:
+                await portrait_ready
             if loop_ready is not None:
                 await loop_ready
             if len(buffer) and not await render_chunk(buffer):
@@ -193,7 +203,11 @@ async def lifespan(app: FastAPI):
     studio = Studio()
     try:
         start = time.perf_counter()
-        studio.spec = await studio.run_video(studio.video.load if studio.demo else studio.video.warmup)
+        if studio.voice_only:
+            studio.spec = VideoSpec(16000, 25, 16)
+            logger.info('Voice-only mode uses the uploaded video during speech')
+        else:
+            studio.spec = await studio.run_video(studio.video.load if studio.demo else studio.video.warmup)
         logger.info('Video engine ready in %.2fs', time.perf_counter() - start)
         app.state.studio = studio
         app.state.catalog = CharacterCatalog(catalog_root())
@@ -213,6 +227,7 @@ def default_idle_frames(studio: Studio) -> np.ndarray:
 
 app = FastAPI(title='数字人口播台', lifespan=lifespan)
 app.mount('/static', StaticFiles(directory=STATIC), name='static')
+app.include_router(desktop_router)
 
 
 @app.middleware('http')
@@ -313,7 +328,8 @@ def character_file(character_id: str, kind: str):
 
 @app.get('/api/config')
 def configuration():
-    return {'demo': app.state.studio.demo, 'speakers': SPEAKERS, 'languages': LANGUAGES,
+    return {'demo': app.state.studio.demo, 'voiceOnly': app.state.studio.voice_only, 'desktopOverlay': True,
+            'speakers': SPEAKERS, 'languages': LANGUAGES,
             'maxText': MAX_TEXT, 'maxPortrait': MAX_PORTRAIT, 'maxVideo': MAX_VIDEO,
             'maxCharacters': MAX_CHARACTERS, 'maxName': MAX_NAME}
 
@@ -366,6 +382,7 @@ async def run_preview_session(socket: WebSocket):
     media = RtcMedia()
     connection_ready = asyncio.Event()
     reporter = peer = idle_ready = loop_ready = None
+    desktop_token = None
     speaking = False
     try:
         request_data = await asyncio.wait_for(socket.receive_text(), 15)
@@ -378,6 +395,10 @@ async def run_preview_session(socket: WebSocket):
             raise ValueError('请先点击预览建立连接。')
         offer = SessionOffer.model_validate(first)
         character, portrait, paste, idle_ready, loop_ready = session_assets(studio, offer.character_id)
+        desktop_token = offer.desktop_token
+        if desktop_token is not None:
+            feed = desktop_streams.bind(desktop_token, media)
+            media.on_video = partial(feed.offer, media)
         peer = create_peer()
 
         @peer.on('connectionstatechange')
@@ -474,6 +495,8 @@ async def run_preview_session(socket: WebSocket):
         await send_error(socket, '预览连接失败，请查看服务端日志。')
     finally:
         media.stop()
+        if desktop_token is not None:
+            desktop_streams.unbind(desktop_token, media)
         for task in (reporter, idle_ready, loop_ready):
             if task is not None:
                 task.cancel()
@@ -486,6 +509,7 @@ async def run_preview_session(socket: WebSocket):
 
 
 @app.websocket('/ws/session')
+@app.websocket('/ws/agent-session')
 async def session_socket(socket: WebSocket):
     await run_preview_session(socket)
 

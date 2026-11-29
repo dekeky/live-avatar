@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>数字人网页演播扩展</title>
+<link rel="stylesheet" href="./extension.css?v=2">
+<script defer src="./install.js?v=4"></script>
+</head>
+<body>
+<main id="installer"
+    data-edge-listing="https://microsoftedge.microsoft.com/addons/detail/fgclmingicmdnglmmkchcnbpcglnnock"
+    data-edge-check data-edge-minimum-version="0.4.1" data-chrome-listing="">
+  <p><a href="/characters">管理数字人形象</a></p>
+  <img class="logo" src="./avatar-128.png" alt="" width="72" height="72">
+  <h1>数字人网页演播</h1>
+  <p>在 ChatGPT、DeepSeek 和 FinClaw 的网页上显示透明数字人，自动播报新回复。</p>
+  <a id="store-install" class="primary" hidden>安装扩展</a>
+  <p id="install-help" class="support" hidden></p>
+  <details id="beta-install" open>
+    <summary>内测下载与安装</summary>
+    <p><a class="secondary" href="./AgentAvatarExtension.zip" download>下载扩展 ZIP</a></p>
+    <ol>
+      <li>解压 ZIP，在电脑的 Chrome 或 Edge 打开「管理扩展」。</li>
+      <li>开启「开发人员模式」，点「加载解压缩的扩展」，选择 <code>AgentAvatarExtension</code> 文件夹。</li>
+    </ol>
+  </details>
+  <p class="support">首次使用时，点浏览器工具栏的数字人扩展，再选择「加入并启用」。<a href="./privacy.html">隐私政策</a></p>
+</main>
+</body>
+</html>

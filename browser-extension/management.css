@@ -1,0 +1,44 @@
+:root {
+  color-scheme: dark;
+  font: 14px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #e8f2ed;
+  background: #111b19;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body { min-width: 356px; margin: 0; }
+main { max-width: 580px; padding: 18px 16px 24px; margin-inline: auto; }
+h1 { margin: 0 0 16px; font-size: 21px; }
+h2, h3 { font-size: 14px; margin: 0; }
+p { margin: 6px 0 9px; color: #bdd2c8; }
+section { padding: 13px 0; border-top: 1px solid #395247; }
+.section-heading, .voice-controls, .actions { display: flex; align-items: center; gap: 8px; }
+.section-heading { justify-content: space-between; margin-bottom: 9px; }
+.manager-link { color: #b5efd0; text-underline-offset: 3px; }
+.voice-controls { margin-top: 8px; }
+.actions { flex-wrap: wrap; }
+
+button, input, select {
+  min-height: 34px;
+  border: 1px solid #57796a;
+  border-radius: 7px;
+  background: #1b2b25;
+  color: inherit;
+  font: inherit;
+}
+
+button { flex: none; padding: 5px 10px; cursor: pointer; }
+button:disabled { opacity: .6; cursor: default; }
+.primary { background: #b5efd0; border-color: #b5efd0; color: #163328; font-weight: 650; }
+input, select { width: 100%; padding: 5px 8px; }
+:focus-visible { outline: 2px solid #b5efd0; outline-offset: 2px; }
+
+#notice { padding: 6px 9px; color: #ffdebd; background: #3b3026; border-radius: 7px; }
+#editor { padding: 10px; margin-top: 8px; background: #182823; border: 1px solid #456558; border-radius: 9px; }
+#editor label { display: block; margin-top: 7px; }
+#editor input { margin-top: 3px; }
+.site { padding: 10px 0 3px; border-bottom: 1px solid #30493e; }
+.site small { display: block; color: #a8c4b7; overflow-wrap: anywhere; }
+.site .actions { padding: 6px 0 7px; }

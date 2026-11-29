@@ -20,6 +20,10 @@ class SpeechRequest(BaseModel):
     language: str = 'Auto'
 
 
+class StartRequest(SpeechRequest):
+    character_id: str | None = None
+
+
 class CropRequest(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
@@ -28,12 +32,16 @@ class CropRequest(BaseModel):
     size: int
 
 
+DesktopToken = Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{48}$')]
+
+
 class SessionOffer(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     type: Literal['offer']
     sdp: Annotated[str, StringConstraints(min_length=1, max_length=30_000)]
     character_id: str | None = None
+    desktop_token: DesktopToken | None = None
 
 
 class SpeakCommand(BaseModel):
@@ -41,6 +49,14 @@ class SpeakCommand(BaseModel):
 
     type: Literal['speak']
     request: SpeechRequest
+
+
+class OfferRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    type: Literal['offer']
+    sdp: Annotated[str, StringConstraints(min_length=1, max_length=30_000)]
+    request: StartRequest
 
 
 def split_script(text: str, limit: int = 96) -> list[str]:
