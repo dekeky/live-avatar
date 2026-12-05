@@ -10,7 +10,7 @@ let timestamp = 0;
 async function draw(source) {
   const width = source.displayWidth ?? source.width;
   const height = source.displayHeight ?? source.height;
-  const scale = Math.min(1, 512 / Math.max(width, height));
+  const scale = Math.min(1, 1920 / Math.max(width, height));
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
   if (canvas.width !== w) canvas.width = w;

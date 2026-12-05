@@ -9,6 +9,17 @@ vendor/
 !.env.example
 data/
 logs/
+scripts/_ssh.py
+scripts/_deploy*.py
 /web/agent-avatar/AgentAvatarExtension*.zip
 /web/desktop-installers/*.dmg
 /web/desktop-installers/*.exe
+
+# Local source media / scratch (runtime assets live under data/)
+_gs_preview/
+/*.mp4
+/*.jpg
+/*.jpeg
+/*.png
+/*.webp
+docs/

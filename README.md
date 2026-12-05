@@ -1,17 +1,70 @@
-# 数字人口播台
+# 数字人实时口播
 
-输入短句或长文，也可以导入 UTF-8 编码的 TXT。选择音色、语言和参考头像后，服务将文本交给本地 Qwen3-TTS 合成，再用 SoulX-FlashHead Lite 生成口型和视频帧。浏览器通过 WebRTC 接收并播放音视频。
+> 本仓库把「文本 → 本地 TTS → 贴头口型视频 → WebRTC 播放」串成一条可在 GPU 服务器上跑的实时口播链路；贴头指 FlashHead 只生成头部口型帧，再贴回角色身体画面，而不是全身生成。
 
-## 用 GPU 启动实际推理
+## 概览
 
-使用 Linux 或 WSL2。先确认 `nvidia-smi -L` 能列出 GPU，并且已安装 Conda。Ubuntu 或 Debian 上可用以下命令安装缺少的系统依赖。
+系统默认以 `AVATAR_MODE=flashhead` 运行（`scripts/run-avatar.sh:13`）：网页进程加载 SoulX-FlashHead Lite，TTS 进程通过本机 HTTP 提供 Qwen3-TTS 流式合成（`avatar/app.py:45-49`、`avatar/engine.py:128-148`）。浏览器或 Agent 扩展先建立 WebRTC 预览会话，再按段发送文稿；服务端合成语音、渲染头像帧、贴回身体后，经同一媒体时钟推流（`avatar/app.py:88-138`、`avatar/rtc.py:111-149`）。
+
+没有角色 crop 时，口播只播 FlashHead 输出的头像画面；选定已框头形象后，才会走贴头合成（`avatar/app.py:363-383`、`avatar/app.py:127-131`）。
+
+## 贴头如何工作
+
+贴头把「口型」与「身体」拆开，是为了复用角色已有的 idle/work 视频，而不必对全身做扩散推理。
+
+1. **形象资产**：每个角色保存未工作 idle 视频、工作时 work 视频，以及从 work 抽的静帧 `portrait`（`avatar/characters.py:62-78`、`avatar/characters.py:200-204`）。创建时需上传两段视频（后缀须为 `.mp4` / `.webm` / `.mov` / `.m4v`，最大 80 MB）（`avatar/characters.py:17`、`avatar/characters.py:224-228`、`avatar/protocol.py:6`）。
+2. **框选头部**：在 portrait 上框选头区，写出 `head.jpg`（512×512）并记下 crop 坐标（`avatar/characters.py:116-131`、`avatar/composite.py:40-44`）。**已选角色**但尚未框头时，speak 会被拒绝；未选角色（`character_id` 为空）不要求 crop，直接用默认/上传肖像出头（`avatar/app.py:479-480`、`avatar/app.py:385-386`）。
+3. **FlashHead 出头**：以 `head.jpg`（或默认肖像）为条件图，按音频窗口调用 Lite 管线生成头部帧（`avatar/engine.py:208-230`、`avatar/engine.py:187-188`）。
+4. **贴回身体**：从 work 视频抽出与 portrait 同尺寸的循环帧（`body.npy` 缓存），用 `paste_heads` 把头部帧羽化贴进 crop 框（`avatar/characters.py:133-149`、`avatar/composite.py:77-92`、`avatar/app.py:127-131`）。idle 视频用于预览待机循环（`avatar/app.py:371`、`avatar/characters.py:151-152`）。
+
+`deploy-server.sh start` 要求权重目录下已有 `Model_Lite`、`VAE_LTX` 以及 wav2vec2 目录（`deploy-server.sh:126`）；`FlashHead.load` 本身只校验 checkpoint / wav2vec 路径是目录，并要求从 SoulX-FlashHead 仓库目录启动（上游从当前目录读配置）（`avatar/engine.py:168-178`、`scripts/run-avatar.sh:11-16`）。权重由 install 阶段按 `Model_Lite/*`、`VAE_LTX/*` 下载（`deploy-server.sh:93-94`）。
+
+## 支持的 TTS
+
+实际接入的是本地 **faster-qwen3-tts** worker，加载权重默认 `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice`（或 `QWEN_TTS_MODEL` 指向的本地目录），通过 `generate_custom_voice_streaming` 流式出 PCM（`avatar/tts_worker.py:23-40`、`avatar/tts_worker.py:48-53`）。网页侧经 `AVATAR_TTS_URL`（默认 `http://127.0.0.1:8021`）调用 `POST /synthesize`（`avatar/engine.py:129-135`）。
+
+协议层允许的音色与语言（`avatar/protocol.py:9-12`）：
+
+| 类别 | 取值 |
+| --- | --- |
+| `SPEAKERS` | `Vivian`, `Serena`, `Uncle_Fu`, `Dylan`, `Eric`, `Ryan`, `Aiden`, `Ono_Anna`, `Sohee` |
+| `LANGUAGES` | `Auto`, `Chinese`, `English`, `Japanese`, `Korean`, `German`, `French`, `Russian`, `Portuguese`, `Spanish`, `Italian` |
+
+长文先按 `split_script` 分段：仅当全文（剩余文本）长度 ≥ `first_limit + 12`（即 ≥ 60 字符）时，才尝试在约 48 字窗口内找句读作首段；其后默认约 96 字一段，以缩短首包音频等待（`avatar/protocol.py:62-100`、`avatar/protocol.py:79`）。健康检查为 TTS 的 `GET /health`（`avatar/tts_worker.py:99-104`）；网页进程没有 `/health`。
+
+浏览器扩展管理页目前只列出 `Serena` / `Vivian` / `Uncle_Fu` 供选择（`browser-extension/voices.js:1-7`）；服务端仍接受完整 `SPEAKERS` 列表。
+
+## 支持的贴头 / 数字人模型
+
+视频推理侧固定为 **SoulX-FlashHead Lite**（`model_type='lite'`）+ **facebook/wav2vec2-base-960h**（`avatar/engine.py:187-188`、`deploy-server.sh:93-94`）。默认参考肖像为上游 `examples/girl.png`，可用 `FLASHHEAD_PORTRAIT` 覆盖（`avatar/engine.py:170`）。
+
+角色目录默认在 `data/characters`（`AVATAR_CHARACTER_ROOT` 可改）（`avatar/characters.py:20-21`）。管理页：`/characters`（`avatar/app.py:251-253`）。
+
+## 端到端口播流程
+
+会话故意拆成「先建媒体、再说话」两步：WebRTC ICE 与 idle 预览可以和后续合成并行准备，避免把 offer 与整段文稿绑在同一次请求里。三条 WebSocket 路径（`/ws/session`、`/ws/agent-session`、`/ws/speak`）共用 `run_preview_session`，差别只在客户端连哪条 URL（`avatar/app.py:526-534`）。Studio / 预览组件默认连 `/ws/session`（`web/media/preview-session.js:52-59`）。
+
+1. **建连**：客户端发 `SessionOffer`（`type: offer` + SDP，可选 `character_id` / `desktop_token`）。服务端校验音视频 transceiver、回 `answer`，等 ICE 连上后调用 `begin_preview`，推送 `meta` 与 `status.stage === preview`，并开始 idle 循环（`avatar/protocol.py:38-44`、`avatar/app.py:411-453`、`avatar/app.py:80-86`）。可选的 `desktop_token` 会把视频帧旁路给桌面叠加（见下），不改变口播主路径（`avatar/app.py:414-416`）。
+2. **口播**：客户端再发 `SpeakCommand`（`type: speak` + `SpeechRequest`）。服务端用 `Studio.lock` 与单线程 `ThreadPoolExecutor` 串行推理，避免多路 FlashHead 抢同一 GPU 管线（`avatar/protocol.py:47-51`、`avatar/app.py:50-51`、`avatar/app.py:471-488`）。
+3. **合成与贴头**：TTS 流式返回后重采样到 FlashHead 采样率，按 `chunk_samples` 切块；有 paste 时每块 `paste_heads`（`avatar/app.py:143-160`、`avatar/app.py:118-131`）。
+4. **播出**：`RtcMedia` 在 live 路径上先攒够约 1 秒采样再开播，降低欠载；欠载时重新缓冲并打日志。音轨按 20 ms 分包（采样率须能被 50 整除），与视频帧共用同一媒体时钟（`avatar/rtc.py:283-287`、`avatar/rtc.py:358-360`、`avatar/rtc.py:141-148`）。
+
+桌面叠加（次要）：Studio 可在 offer 里带 `desktop_token`；桌面端通过 `POST /api/desktop` 查询/关闭，经 `Authorization: Bearer <token>` 连 `/ws/desktop` 收 JPEG 帧。细节见 `avatar/desktop.py`（`avatar/desktop.py:80-88`、`avatar/desktop.py:105-116`）。
+
+## 部署（GPU 服务器）
+
+真实贴头与 TTS 需要 NVIDIA GPU、驱动可见：`deploy-server.sh install` 要求本机有 `git`、`curl`、`nvidia-smi`，且 `nvidia-smi -L` 能列出 GPU（`deploy-server.sh:36-39`）；`FlashHead` 也要求 CUDA 可用（`avatar/engine.py:182-183`）。脚本依赖 Conda（`deploy-server.sh:22-31`），面向 bash/Linux 环境；也可在 WSL2 上尝试。
+
+常见运维建议（**非** `deploy-server.sh` 强制检查）：Ubuntu/Debian 上可预先安装 OpenCV/MediaPipe 等常见系统库，例如：
 
 ```bash
 apt-get update
-apt-get install -y git curl unzip build-essential libgl1 libglib2.0-0 util-linux
+apt-get install -y unzip build-essential libgl1 libglib2.0-0 util-linux
 ```
 
-在项目目录执行以下命令。脚本会创建两个独立 Conda 环境，安装依赖并下载 FlashHead Lite、wav2vec2 和 Qwen3-TTS 权重。FlashAttention 需要编译且系统缺少 `nvcc` 时，脚本会通过 Conda 安装 CUDA 12.8 工具链。已有工具链可设置 `CUDA_HOME`，已有匹配的 FlashAttention wheel 可设置 `FLASH_ATTN_WHEEL`。
+### 一键脚本（推荐）
+
+在项目根目录：
 
 ```bash
 bash deploy-server.sh install
@@ -19,17 +72,17 @@ bash deploy-server.sh start
 bash deploy-server.sh status
 ```
 
-单卡默认两套模型共用 GPU 0。双卡分别运行时，安装和启动命令都可加前缀 `FLASHHEAD_GPU=0 TTS_GPU=1`。默认网页端口为 `8000`，TTS 端口为 `8021`，两者均监听 `127.0.0.1`。日志在 `.deploy/web.log` 和 `.deploy/tts.log`，停止命令为 `bash deploy-server.sh stop`。`start` 依次等待语音、视频模型加载和预热完成，才报告服务就绪。
+`install` 会创建 `.deploy/flash`（Python 3.10）与 `.deploy/tts`（Python 3.12）、安装依赖、编译/安装 FlashAttention（缺 `nvcc` 时经 Conda 装 CUDA 12.8 工具链）、下载 FlashHead Lite、wav2vec2 与 Qwen3-TTS 权重（`deploy-server.sh:48-97`）。已有 CUDA 可设 `CUDA_HOME`；已有 wheel 可设 `FLASH_ATTN_WHEEL`（`deploy-server.sh:66-85`）。
 
-在同一台机器的浏览器打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)，输入一段短文并点击「开始口播」。远程部署的网络配置见下文。
+`start` 先起 TTS（`127.0.0.1:8021`）并轮询 TTS 的 `/health`，再经 `scripts/run-avatar.sh` 起网页（默认 `AVATAR_HOST=127.0.0.1`、`AVATAR_PORT=8000`）并轮询网页的 `/api/config`（网页进程无 `/health`）（`deploy-server.sh:145-166`）。日志：`.deploy/tts.log`、`.deploy/web.log`；停止：`bash deploy-server.sh stop`。
 
-没有 Conda 时可以先安装 [Miniforge](https://github.com/conda-forge/miniforge)。
+单卡默认 `FLASHHEAD_GPU=0`、`TTS_GPU=0`；双卡可在 install/start 前加前缀，例如 `FLASHHEAD_GPU=0 TTS_GPU=1`（`deploy-server.sh:60-62`、`deploy-server.sh:145-156`）。
 
-## 手动安装与启动
+本机浏览器打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)。无 Conda 时可先装 [Miniforge](https://github.com/conda-forge/miniforge)。
 
-以下命令在项目目录下执行。FlashHead 和 Qwen3-TTS 使用独立环境，默认通过本机回环地址通信。
+### 手动安装与启动
 
-### 1. 安装 FlashHead 和 Web 服务
+#### 1. FlashHead + Web
 
 ```bash
 git clone https://github.com/Soul-AILab/SoulX-FlashHead.git vendor/SoulX-FlashHead
@@ -45,11 +98,9 @@ hf download Soul-AILab/SoulX-FlashHead-1_3B --include 'Model_Lite/*' 'VAE_LTX/*'
 hf download facebook/wav2vec2-base-960h --local-dir models/wav2vec2-base-960h
 ```
 
-`requirements-flash.txt` 安装单卡推理所需的依赖，MediaPipe 0.10.9 搭配 NumPy 1.x 和 OpenCV 4.11。`hf` 由 `huggingface_hub` 提供。若当前版本提供的是 `huggingface-cli`，将上述两条命令的 `hf` 换成 `huggingface-cli`。
+若环境里是 `huggingface-cli`，把上面的 `hf` 换成它即可（`deploy-server.sh:91-92`）。
 
-### 2. 启动 Qwen3-TTS
-
-在第一个终端执行。启动时默认从 Hugging Face 获取 `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice`，将权重加载到 GPU 并合成一句短语预热。已下载权重时，设置 `QWEN_TTS_MODEL` 指向本地目录。等 `/health` 返回就绪后再启动网页服务。
+#### 2. Qwen3-TTS worker
 
 ```bash
 conda create -y -n avatar-tts python=3.12
@@ -61,65 +112,133 @@ conda install -y -c conda-forge sox
 CUDA_VISIBLE_DEVICES=0 python -m uvicorn avatar.tts_worker:app --host 127.0.0.1 --port 8021 --workers 1
 ```
 
-### 3. 启动网页并口播
+等 TTS `/health` 就绪后再启网页。已有本地权重时设 `QWEN_TTS_MODEL`。
 
-在第二个终端执行，然后在 Chrome 或 Edge 打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)。远程 GPU 服务需要配置 WebRTC 的媒体连通性。
+#### 3. 网页口播
 
 ```bash
 conda activate avatar-flash
 CUDA_VISIBLE_DEVICES=0 bash scripts/run-avatar.sh
 ```
 
-默认两套模型共用 GPU 0。双卡机器可以将上一步 TTS 的 `CUDA_VISIBLE_DEVICES` 改为 `1`，FlashHead 保持 `0`。FlashHead 在网页服务启动时加载权重，并使用默认头像渲染一批预热帧。默认头像为上游样例 `examples/girl.png`，也可以通过 `FLASHHEAD_PORTRAIT` 指定。上传的头像会在对应口播任务开始时编码。
+注意：`scripts/run-avatar.sh` 会 `export AVATAR_MODE=flashhead`，覆盖环境里已有的 `demo` / `voice` 设置（`scripts/run-avatar.sh:13`）。要跑 demo 或 voice，请直接用下面的 uvicorn 命令，不要经该脚本。
 
-| 环境变量 | 默认值或用途 |
+### 环境变量
+
+可参考 `.env.example`。路径类建议用绝对路径。
+
+| 变量 | 默认 / 用途 |
 | --- | --- |
-| `FLASHHEAD_DIR` | 项目中的 `vendor/SoulX-FlashHead` |
-| `FLASHHEAD_CKPT` | 项目中的 `models/SoulX-FlashHead-1_3B` |
-| `FLASHHEAD_WAV2VEC` | 项目中的 `models/wav2vec2-base-960h` |
-| `FLASHHEAD_PORTRAIT` | 上游仓库中的 `examples/girl.png` |
-| `QWEN_TTS_MODEL` | `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` 或本地模型目录 |
-| `QWEN_TTS_DEVICE` | `cuda:0`，相对于 TTS 进程可见的设备 |
-| `QWEN_TTS_CHUNK_SIZE` | 流式 codec 步数，默认 `8`（约 0.67 秒一包） |
-| `AVATAR_TTS_URL` | `http://127.0.0.1:8021` |
-| `AVATAR_HOST`、`AVATAR_PORT` | `127.0.0.1`、`8000` |
-| `AVATAR_STARTUP_TIMEOUT` | 启动脚本等待每个服务就绪的秒数，默认 `300` |
-| `AVATAR_RTC_STUN_URL` | 可选。双方用于发现公网地址的 `stun:` 地址 |
-| `AVATAR_RTC_UDP_PORT_MIN`、`AVATAR_RTC_UDP_PORT_MAX` | 服务端 ICE 绑定的 UDP 范围，默认 `50000`–`51000`，在范围内随机选空闲端口 |
-| `AVATAR_RTC_TURN_URL` | 可选。服务端使用的 `turn:` 或 `turns:` 中继地址 |
-| `AVATAR_RTC_TURN_USERNAME`、`AVATAR_RTC_TURN_CREDENTIAL` | 服务端连接 TURN 所需的用户名和凭据 |
+| `FLASHHEAD_DIR` | `vendor/SoulX-FlashHead` |
+| `FLASHHEAD_CKPT` | `models/SoulX-FlashHead-1_3B` |
+| `FLASHHEAD_WAV2VEC` | `models/wav2vec2-base-960h` |
+| `FLASHHEAD_PORTRAIT` | 上游 `examples/girl.png` |
+| `FLASHHEAD_GPU` / `TTS_GPU` | 可见 GPU 序号，默认 `0` |
+| `QWEN_TTS_MODEL` | HF id 或本地目录 |
+| `QWEN_TTS_DEVICE` | 默认 `cuda:0`（相对 TTS 进程可见设备） |
+| `QWEN_TTS_CHUNK_SIZE` | 流式 codec 步数，默认 `8`（`avatar/tts_worker.py:19-20`） |
+| `AVATAR_TTS_URL` | 默认 `http://127.0.0.1:8021` |
+| `AVATAR_HOST` / `AVATAR_PORT` | 默认 `127.0.0.1` / `8000`（`deploy-server.sh`）；`.env.example` 示例为对外 `0.0.0.0` |
+| `TTS_PORT` | 默认 `8021`（`deploy-server.sh:15`） |
+| `AVATAR_STARTUP_TIMEOUT` | `scripts/start-gpu-services.sh` 等待就绪秒数，默认 `300` |
+| `AVATAR_RTC_PUBLIC_IP` | 写入 SDP 时替换私网候选的公网 IP（`avatar/rtc.py:77-95`） |
+| `AVATAR_RTC_UDP_PORT_MIN` / `MAX` | ICE UDP 绑定范围，默认 `50000`–`51000`（`avatar/rtc.py:25-30`） |
+| `AVATAR_CHARACTER_ROOT` | 角色存储根，默认 `data/characters` |
+| `AVATAR_MODE` | `flashhead`（默认）/ `demo` / `voice`（`avatar/app.py:45-48`）。经 `scripts/run-avatar.sh` 启动时会被强制写成 `flashhead`（`scripts/run-avatar.sh:13`） |
 
-自定义模型、权重和头像目录时请使用绝对路径。运行脚本会进入 FlashHead 仓库目录，因为上游推理模块从当前目录读取配置。
+云主机上也可使用 `scripts/start-gpu-services.sh`（读 `/opt/gpt-human/.env`）（`scripts/start-gpu-services.sh:4-12`）。该脚本在未设置时把 `AVATAR_RTC_PUBLIC_IP` 默认成 `117.50.185.158`（`scripts/start-gpu-services.sh:71`）；自建机务必改成自己的公网 IP。
 
-## 云服务器更新与网络配置
+### 网络与 WebRTC
 
-已部署的实例可以覆盖本包中的 `avatar/`、`web/` 和对应的启动脚本，然后重启 TTS 和网页服务。若服务器尚未安装 WebRTC 依赖，请在网页服务的 Python 环境安装以下依赖。
+- HTTP / WebSocket 信令走 TCP `AVATAR_PORT`（默认 8000）。对外服务时把 `AVATAR_HOST` 设为 `0.0.0.0`。
+- 媒体在 UDP `AVATAR_RTC_UDP_PORT_MIN`–`MAX` 内随机绑端口（`avatar/rtc.py:34-54`）。安全组需放行该 **UDP** 范围；只转发网页端口不够。
+- 浏览器不在本机时，设置 `AVATAR_RTC_PUBLIC_IP` 为服务器公网 IP，否则 SDP 可能仍带私网地址（`avatar/rtc.py:77-95`、`.env.example:22-23`）。
+- 当前 `create_peer` 使用空的 `iceServers`（`avatar/rtc.py:98-99`）；依赖主机公网可达 + UDP 直连，而不是服务端内置 STUN/TURN 列表。
 
-```bash
-python -m pip install 'aiortc>=1.14,<2'
-```
+### CPU / demo / voice 前端验证
 
-- 网页及 WebSocket 信令通过 TCP 8000 或原有反向代理访问。直接对外提供网页时，可将 `AVATAR_HOST` 设为 `0.0.0.0`。
-- WebRTC 直连在 `AVATAR_RTC_UDP_PORT_MIN`–`AVATAR_RTC_UDP_PORT_MAX`（默认 UDP `50000`–`51000`）内随机绑定一个空闲端口。请在安全组和端口映射中放行该范围的 **UDP**。网页端口转发只覆盖网页和信令。
-- 服务器或浏览器经过 NAT 时，可配置 `AVATAR_RTC_STUN_URL`。国内机器可用 `stun:stun.miwifi.com:3478`；`stun.l.google.com` 常不可达。如果直连 UDP 受限，配置可达的 TURN 中继，并将服务端 TURN 凭据通过环境变量传入。使用 `scripts/start-gpu-services.sh` 的实例可写入原有 `.env`。
-
-## 在 CPU 上验证前端与推送
-
-此模式使用测试音与示意画面，可验证输入、头像上传、播放、停止和重新开始。需要 Python 3.10 或以上版本。
+不跑真实贴头推理时，可用 demo 模式验证输入、上传、播放与停止（示意画面 + 测试音）（`avatar/engine.py:257-285`）：
 
 ```bash
 python -m pip install -r requirements.txt
 AVATAR_MODE=demo python -m uvicorn avatar.app:app --host 127.0.0.1 --port 8000 --ws websockets --ws-max-size 6291456
 ```
 
-在 PowerShell 中先运行 `$env:AVATAR_MODE = 'demo'`，再单独执行上面的 `python -m uvicorn ...`。
+PowerShell：`$env:AVATAR_MODE = 'demo'` 后再执行 uvicorn。
 
-## 流式播放方式
+`AVATAR_MODE=voice` 时 lifespan **不**调用 FlashHead 的 `load`/`warmup`，只设固定 `VideoSpec(16000, 25, 16)`（`avatar/app.py:206-208`）。口播阶段跳过 FlashHead 渲染：画面优先用已框头形象的 `loop_ready` 身体循环；若没有 paste/`loop_ready`，则回退到 `media.idle_frames`（`avatar/app.py:119-122`）。
 
-- Qwen3-TTS 通过 `generate_custom_voice` 返回一整段 WAV。长文首段优先在 48 字符内的句尾或分句标点处分段，加快第一段音频返回。当前语音段驱动视频生成时，提前合成下一段。视频端维护连续的历史音频窗口，跨文稿分段沿用同一人物状态。
-- 服务将语音重采样到 FlashHead 配置的采样率，只保留与新增音频对应的画面。音轨按 20 毫秒出包，视频按模型帧率出帧，两条轨道共享同一媒体时间轴。
-- 浏览器通过 `/ws/speak` 发送 WebRTC offer、文稿和可选头像，并接收 answer、状态和进度。媒体由 WebRTC 音轨和视频轨发送，由网页原生视频播放器播放。
-- 服务先缓存至少 1 秒已生成的音视频，再同步播放。播放中耗尽缓冲时，服务保留末帧并发送静音，重新攒够 1 秒再续播。生成已经结束时，短于 1 秒的剩余音视频直接播放。浏览器可以随时停止，服务在当前模型调用返回后释放任务。
-- TTS 日志记录每段的合成耗时、音频时长与实时系数（RTF）。RTF 大于 1 表示合成比播放慢。网页服务日志记录慢于实时的整批视频渲染，以及 WebRTC 缓冲耗尽的位置。
+## Agent 接入
+
+### 浏览器扩展（推荐路径）
+
+扩展在 ChatGPT / DeepSeek / FinClaw 等对话页注入悬浮数字人：`detectConversation` 按 `known` 站点配置识别页面（`web/agent-avatar/conversations.js:7-44`、`web/agent-avatar/conversations.js:55-64`），随后 `watchReplies` 监听助手新回复并排队口播（`browser-extension/widget.js:136`、`browser-extension/widget.js:229-248`）。内置 content script 匹配：
+
+- `https://chatgpt.com/*`
+- `https://chat.deepseek.com/*`
+- `https://finclaw.chat/*`
+
+（`browser-extension/manifest.json:35-46`）
+
+安装页：打开 `/static/agent-avatar/`（`web/agent-avatar/index.html`），可读安装说明、Edge 商店链接（若有），以及内测 ZIP 下载入口。注意：`AgentAvatarExtension.zip` 被 `.gitignore` 忽略（`.gitignore:14`），**不会**随仓库或单纯 `deploy-server.sh` 自动出现；需先在机器上构建：
+
+```bash
+python scripts/build-agent-avatar-extension.py web/agent-avatar
+```
+
+该脚本把 `conversations.js` 等拼进 `content.js`，并原样复制 `background.js` / `manifest.json`（**不会**改写服务端 URL）（`scripts/build-agent-avatar-extension.py:10-17`、`scripts/build-agent-avatar-extension.py:46-57`）。改了对话抓取或 widget 逻辑后，需要重新跑该脚本再加载新包。内测：解压 ZIP，在 Chrome/Edge 开启开发者模式 →「加载解压缩的扩展」。形象管理见 `/characters`。
+
+使用要点：
+
+1. 在 `/characters` 创建形象、上传 idle/work、框选头部（扩展只使用已有 `crop` 的形象）（`browser-extension/background.js:135-138`）。
+2. 打开扩展管理页，选择音色与形象，对目标站点「加入并启用」。background 只会在站点已保存、且未 `paused` / 未 `hidden` 时建立媒体 WebSocket（`browser-extension/background.js:216-220`）。
+3. 打开对应 Agent 网页；新回复经 `watchReplies` 入队后，按 `maxText` 切段并以所选音色 `speak`（`language: 'Auto'`）（`browser-extension/widget.js:136`、`browser-extension/widget.js:267-272`）。
+4. 媒体：content script 经 `chrome.runtime.connect({ name: 'agent-avatar-media' })` 由 background 建 WebSocket，再复用 `PreviewSession` 做 offer / speak（`browser-extension/bootstrap.js:7`、`browser-extension/background.js:197-227`、`browser-extension/widget.js:210-216`）。
+
+#### 自建服务时改扩展指向
+
+仓库内扩展将数字人源与信令写死为 `https://117.50.185.158` 与 `wss://117.50.185.158/ws/agent-avatar`（`browser-extension/background.js:4-5`），且 `manifest.json` 的 `host_permissions` 也写死了 `https://117.50.185.158/*`（`browser-extension/manifest.json:14-16`）。指向自建机时需要**手工**修改并重新打包：
+
+1. 改 `background.js` 中的 `avatarOrigin` / `signalURL`。
+2. 改 `manifest.json` 的 `host_permissions`（以及如需访问其它源的可选权限策略）。
+3. 运行 `python scripts/build-agent-avatar-extension.py <输出目录>`，再加载生成的扩展 / ZIP。
+
+对外信令路径若仍用 `/ws/agent-avatar`，需由反向代理转到后端的 `/ws/agent-session`（或 `/ws/session`）——见「已知未决」。
+
+### 可编程 WebSocket 协议要点
+
+与 Studio 相同，可直接连 `/ws/agent-session`（或 `/ws/session`、`/ws/speak`）：
+
+1. 客户端创建 `RTCPeerConnection`，`recvonly` 音视频 transceiver，本地 offer 完成后发送：
+
+```json
+{ "type": "offer", "sdp": "<sdp>", "character_id": "<可选>", "desktop_token": "<可选 48 位十六进制>" }
+```
+
+（`avatar/protocol.py:35-44`、`web/media/preview-session.js:56-60`）
+
+2. 服务端回 `{ "type": "answer", "sdp": "..." }`（`avatar/app.py:439`）；客户端对其 `setRemoteDescription`（`web/media/preview-session.js:76-78`）。随后服务端在 ICE 就绪后调用 `begin_preview`，推送 `meta` 与 `status.stage === preview`（`avatar/app.py:453`、`avatar/app.py:80-86`）；客户端通常等 preview 后再发 speak（`web/media/preview-session.js:80-97`）。
+3. 口播：
+
+```json
+{
+  "type": "speak",
+  "request": { "text": "...", "speaker": "Vivian", "language": "Auto" }
+}
+```
+
+`text` 最长 3000 字符（`avatar/protocol.py:4`、`avatar/protocol.py:18`）。
+
+4. 其它客户端消息：`cancel` 停当前口播，`close` 结束会话（`avatar/app.py:463-467`）。服务端还会推送 `status` / `done` / `error` 等 JSON。
+
+辅助 HTTP：`GET /api/config`（音色、语言、上限）（`avatar/app.py:344-349`）；`/api/characters*` 管理形象（`avatar/app.py:287-341`）。
+
+## 已知未决 (Unresolved)
+
+- 旧文档与 `scripts/start-gpu-services.sh` 提及 `AVATAR_RTC_STUN_URL` / TURN 相关变量，但 `create_peer` 当前固定 `iceServers=[]`，未见读取这些环境变量（`avatar/rtc.py:98-99`、`scripts/start-gpu-services.sh:72`）。NAT 穿透是否依赖外部未入库配置，代码内无法确证。
+- 扩展信令路径为 `/ws/agent-avatar`，FastAPI 注册的是 `/ws/agent-session`；二者如何在部署机上对齐（反向代理 rewrite 等）不在本仓库配置中，需运维侧确认（`browser-extension/background.js:5`、`avatar/app.py:526-528`）。
+- 扩展硬编码的生产主机 `117.50.185.158` 与通用自托管流程的关系（是否仅为某一发布产物）未在代码中说明（`browser-extension/background.js:4`、`browser-extension/manifest.json:14-16`）。
+
+## 上游
 
 [SoulX-FlashHead](https://github.com/Soul-AILab/SoulX-FlashHead) · [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)

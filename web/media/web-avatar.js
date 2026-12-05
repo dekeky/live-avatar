@@ -1,6 +1,6 @@
 import { hasGreenBackdrop, keyGreen } from './chroma-key.js';
 
-const maxFrameSide = 320;
+const maxFrameSide = 1920;
 
 export class WebAvatar {
   constructor(video, { root = document, background = false, onFrame } = {}) {

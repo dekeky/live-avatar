@@ -1,21 +1,14 @@
 'use strict';
 
 const byId = (id) => document.getElementById(id);
-const form = byId('character-form');
 const list = byId('character-list');
 const empty = byId('empty');
 const error = byId('error');
-const nameInput = byId('character-name');
-const idleInput = byId('idle-file');
-const workInput = byId('work-file');
-const idInput = byId('character-id');
-const save = byId('save-character');
 const cropPanel = byId('crop-panel');
 const cropStage = byId('crop-stage');
 const cropImage = byId('crop-image');
 const cropBox = byId('crop-box');
-const suffix = /\.(mp4|webm|mov|m4v)$/i;
-let configuration;
+const motionOk = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 let busy = false;
 let cropTarget = null;
 let cropValue = null;
@@ -26,36 +19,9 @@ function showError(message = '') {
   error.hidden = !message;
 }
 
-function resetForm() {
-  form.hidden = true;
-  form.reset();
-  idInput.value = '';
-  idleInput.required = workInput.required = true;
-  save.textContent = '保存形象';
-}
-
-function closeCrop() {
-  cropPanel.hidden = true;
-  cropTarget = null;
-  cropValue = null;
-  cropBox.hidden = true;
-  drag = null;
-  cropImage.removeAttribute('src');
-}
-
 function apiError(payload, fallback) {
   if (payload && typeof payload.detail === 'string') return payload.detail;
   return fallback;
-}
-
-function checkVideo(file, required) {
-  if (!file) {
-    if (required) throw new Error('请上传未工作的静态视频和工作时的动态视频。');
-    return;
-  }
-  if (!suffix.test(file.name) || file.size > configuration.maxVideo || !file.size) {
-    throw new Error('视频须为 MP4、WebM 或 MOV，最大 80 MB。');
-  }
 }
 
 async function readJson(response) {
@@ -64,30 +30,41 @@ async function readJson(response) {
   return payload;
 }
 
-function naturalPoint(event) {
-  const rect = cropImage.getBoundingClientRect();
-  const x = (event.clientX - rect.left) * cropImage.naturalWidth / rect.width;
-  const y = (event.clientY - rect.top) * cropImage.naturalHeight / rect.height;
+function mediaMetrics() {
   return {
-    x: Math.max(0, Math.min(cropImage.naturalWidth, x)),
-    y: Math.max(0, Math.min(cropImage.naturalHeight, y)),
+    naturalWidth: cropImage.naturalWidth,
+    naturalHeight: cropImage.naturalHeight,
+    clientWidth: cropImage.clientWidth,
   };
 }
 
-function clampSquare(x, y, size) {
-  const width = cropImage.naturalWidth;
-  const height = cropImage.naturalHeight;
-  size = Math.max(64, Math.min(Math.round(size), width, height));
-  x = Math.max(0, Math.min(Math.round(x), width - size));
-  y = Math.max(0, Math.min(Math.round(y), height - size));
+function naturalPoint(event) {
+  const media = mediaMetrics();
+  const rect = cropImage.getBoundingClientRect();
+  const x = (event.clientX - rect.left) * media.naturalWidth / rect.width;
+  const y = (event.clientY - rect.top) * media.naturalHeight / rect.height;
+  return {
+    x: Math.max(0, Math.min(media.naturalWidth, x)),
+    y: Math.max(0, Math.min(media.naturalHeight, y)),
+  };
+}
+
+function clampSquare(x, y, size, width, height) {
+  const metrics = width == null ? mediaMetrics() : { naturalWidth: width, naturalHeight: height };
+  const maxW = metrics.naturalWidth;
+  const maxH = metrics.naturalHeight;
+  size = Math.max(64, Math.min(Math.round(size), maxW, maxH));
+  x = Math.max(0, Math.min(Math.round(x), maxW - size));
+  y = Math.max(0, Math.min(Math.round(y), maxH - size));
   return { x, y, size };
 }
 
 function defaultSquare() {
-  const width = cropImage.naturalWidth;
-  const height = cropImage.naturalHeight;
-  const size = Math.max(64, Math.round(Math.min(width, height) * 0.56));
-  return clampSquare((width - size) / 2, (height - size) / 2, size);
+  const { naturalWidth: width, naturalHeight: height } = mediaMetrics();
+  const size = Math.max(64, Math.round(Math.min(width, height) * 0.32));
+  const x = (width - size) / 2;
+  const y = Math.min(height - size, Math.max(0, height * 0.08));
+  return clampSquare(x, y, size, width, height);
 }
 
 function resizeSquare(handle, start, point) {
@@ -108,11 +85,12 @@ function resizeSquare(handle, start, point) {
 }
 
 function layoutBox() {
-  if (!cropValue || !cropImage.naturalWidth || !cropImage.clientWidth) {
+  const media = mediaMetrics();
+  if (!cropValue || !media.naturalWidth || !media.clientWidth) {
     cropBox.hidden = true;
     return;
   }
-  const scale = cropImage.clientWidth / cropImage.naturalWidth;
+  const scale = media.clientWidth / media.naturalWidth;
   cropBox.hidden = false;
   cropBox.style.left = `${cropValue.x * scale}px`;
   cropBox.style.top = `${cropValue.y * scale}px`;
@@ -120,33 +98,139 @@ function layoutBox() {
   cropBox.style.height = `${cropValue.size * scale}px`;
 }
 
+function closeCrop() {
+  cropPanel.hidden = true;
+  cropTarget = null;
+  cropValue = null;
+  cropBox.hidden = true;
+  drag = null;
+  cropImage.removeAttribute('src');
+}
+
 function openCrop(item) {
-  resetForm();
   cropTarget = item;
   cropValue = item.crop;
+  cropBox.hidden = true;
   cropPanel.hidden = false;
   cropImage.src = `${item.portraitUrl}?t=${Date.now()}`;
-  cropBox.hidden = true;
   cropPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function playPreview(video) {
+  const play = video.play();
+  if (play && typeof play.catch === 'function') play.catch(() => {});
+}
+
+function modeButton(label, mode, current, onPick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'cast-mode';
+  button.dataset.mode = mode;
+  button.textContent = label;
+  button.setAttribute('aria-pressed', mode === current ? 'true' : 'false');
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    onPick(mode);
+  });
+  return button;
+}
+
+function playCard(video, url, still) {
+  if (video.getAttribute('data-src') !== url) {
+    video.src = url;
+    video.setAttribute('data-src', url);
+  }
+  video.classList.add('is-on');
+  still.classList.add('is-dim');
+  playPreview(video);
+}
+
+function stopCard(video, still) {
+  video.pause();
+  video.classList.remove('is-on');
+  still.classList.remove('is-dim');
+}
+
+function addTile() {
+  const item = document.createElement('li');
+  item.className = 'cast-tile-new';
+  const link = document.createElement('a');
+  link.href = '/characters/new';
+  const plus = document.createElement('span');
+  plus.className = 'plus';
+  plus.textContent = '+';
+  const label = document.createElement('span');
+  label.textContent = '新建形象';
+  link.append(plus, label);
+  item.append(link);
+  return item;
 }
 
 function render(characters) {
   list.replaceChildren();
   empty.hidden = characters.length > 0;
+  if (!characters.length) return;
   for (const item of characters) {
-    const row = document.createElement('li');
-    row.className = 'roster-row';
+    const card = document.createElement('li');
+    card.className = 'cast-card';
+    if (!item.crop) card.classList.add('needs-crop');
+
+    const stage = document.createElement('div');
+    stage.className = 'cast-card-stage';
     const still = document.createElement('img');
     still.src = item.portraitUrl;
     still.alt = item.name;
-    const meta = document.createElement('div');
+    const motion = document.createElement('video');
+    motion.muted = true;
+    motion.loop = true;
+    motion.playsInline = true;
+    motion.preload = 'none';
+    let mode = 'idle';
+    const modes = document.createElement('div');
+    modes.className = 'cast-card-modes';
+    const setMode = (next) => {
+      mode = next;
+      for (const button of modes.querySelectorAll('button')) {
+        button.setAttribute('aria-pressed', button.dataset.mode === mode ? 'true' : 'false');
+      }
+      playCard(motion, next === 'work' ? item.workUrl : item.idleUrl, still);
+    };
+    modes.append(modeButton('待机', 'idle', mode, setMode), modeButton('口播', 'work', mode, setMode));
+    stage.append(still, motion, modes);
+    if (item.crop && item.headUrl) {
+      const head = document.createElement('img');
+      head.className = 'cast-head-chip';
+      head.src = item.headUrl;
+      head.alt = `${item.name}的头部`;
+      stage.append(head);
+    }
+    if (!item.crop) {
+      const prompt = document.createElement('button');
+      prompt.type = 'button';
+      prompt.className = 'cast-crop-prompt';
+      prompt.textContent = '框选头部后即可口播';
+      prompt.addEventListener('click', () => {
+        showError();
+        openCrop(item);
+      });
+      stage.append(prompt);
+    }
+    stage.addEventListener('mouseenter', () => {
+      if (!motionOk) return;
+      playCard(motion, mode === 'work' ? item.workUrl : item.idleUrl, still);
+    });
+    stage.addEventListener('mouseleave', () => stopCard(motion, still));
+
+    const caption = document.createElement('div');
+    caption.className = 'cast-caption';
     const title = document.createElement('strong');
     title.textContent = item.name;
     const hint = document.createElement('small');
-    hint.textContent = item.crop ? '已框选头部' : '尚未框选头部，口播前请先框选';
-    meta.append(title, hint);
+    hint.textContent = item.crop ? '头部已框选，可用于口播' : '还差一步：框住头部';
+    caption.append(title, hint);
+
     const actions = document.createElement('div');
-    actions.className = 'roster-actions';
+    actions.className = 'cast-card-actions';
     const crop = document.createElement('button');
     crop.type = 'button';
     crop.className = 'ghost-button';
@@ -155,26 +239,16 @@ function render(characters) {
       showError();
       openCrop(item);
     });
-    const edit = document.createElement('button');
-    edit.type = 'button';
+    const edit = document.createElement('a');
     edit.className = 'ghost-button';
-    edit.textContent = '编辑';
-    edit.addEventListener('click', () => {
-      closeCrop();
-      idInput.value = item.id;
-      nameInput.value = item.name;
-      idleInput.value = workInput.value = '';
-      idleInput.required = workInput.required = false;
-      save.textContent = '保存修改';
-      form.hidden = false;
-      nameInput.focus();
-    });
+    edit.href = `/characters/${item.id}/edit`;
+    edit.textContent = '更换素材';
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'ghost-button danger';
     remove.textContent = '删除';
     remove.addEventListener('click', async () => {
-      if (!confirm('删除该形象？口播台将无法再选用它。')) return;
+      if (!confirm(`删除「${item.name}」？口播台将无法再选用它。`)) return;
       showError();
       const response = await fetch(`/api/characters/${item.id}`, { method: 'DELETE' });
       if (!response.ok) {
@@ -182,14 +256,14 @@ function render(characters) {
         showError(apiError(payload, '删除失败，请重试。'));
         return;
       }
-      if (idInput.value === item.id) resetForm();
       if (cropTarget && cropTarget.id === item.id) closeCrop();
       await load();
     });
     actions.append(crop, edit, remove);
-    row.append(still, meta, actions);
-    list.append(row);
+    card.append(stage, caption, actions);
+    list.append(card);
   }
+  list.append(addTile());
 }
 
 async function load() {
@@ -266,57 +340,5 @@ byId('cancel-crop').addEventListener('click', () => {
   closeCrop();
   showError();
 });
-byId('new-character').addEventListener('click', () => {
-  closeCrop();
-  resetForm();
-  idleInput.required = workInput.required = true;
-  save.textContent = '保存形象';
-  form.hidden = false;
-  nameInput.focus();
-});
-byId('cancel-character').addEventListener('click', () => {
-  resetForm();
-  showError();
-});
-form.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (busy) return;
-  try {
-    const name = nameInput.value.trim();
-    if (!name) throw new Error('请填写形象名称。');
-    if (name.length > configuration.maxName) throw new Error('形象名称最多 40 个字符。');
-    const editing = !!idInput.value;
-    const workChanged = !!workInput.files[0];
-    checkVideo(idleInput.files[0], !editing);
-    checkVideo(workInput.files[0], !editing);
-    const body = new FormData();
-    body.set('name', name);
-    if (idleInput.files[0]) body.set('idle', idleInput.files[0]);
-    if (workInput.files[0]) body.set('work', workInput.files[0]);
-    busy = true;
-    save.disabled = true;
-    showError();
-    const response = await fetch(editing ? `/api/characters/${idInput.value}` : '/api/characters', {
-      method: editing ? 'PATCH' : 'POST',
-      body,
-    });
-    const saved = await readJson(response);
-    resetForm();
-    await load();
-    if (!editing || workChanged) openCrop(saved);
-  } catch (failure) {
-    showError(failure.message);
-  } finally {
-    busy = false;
-    save.disabled = false;
-  }
-});
 
-fetch('/api/config').then((response) => {
-  if (!response.ok) throw new Error('配置加载失败');
-  return response.json();
-}).then((config) => {
-  configuration = config;
-  nameInput.maxLength = config.maxName;
-  return load();
-}).catch(() => showError('口播服务配置获取失败，请刷新页面重试。'));
+load().catch(() => showError('口播服务配置获取失败，请刷新页面重试。'));

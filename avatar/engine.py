@@ -49,7 +49,7 @@ def _still_to_jpeg(raw: bytes) -> bytes:
         if min(image.size) < 64 or image.width * image.height > 16_000_000:
             raise ValueError('请选择边长至少 64 像素、总像素不超过 1600 万的图片。')
         image = ImageOps.exif_transpose(image).convert('RGB')
-        image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
+        image.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
         return jpeg(image)
 
 

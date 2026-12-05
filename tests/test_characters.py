@@ -192,15 +192,35 @@ class ApiTests(unittest.TestCase):
     def test_character_manager_has_its_own_page_with_downloads_above_the_form(self):
         studio = self.client.get('/')
         catalog = self.client.get('/characters')
+        editor = self.client.get('/characters/new')
         self.assertEqual(studio.status_code, 200)
         self.assertEqual(catalog.status_code, 200)
+        self.assertEqual(editor.status_code, 200)
         self.assertIn('id="viewport"', studio.text)
+        self.assertLess(studio.text.index('id="script-form"'), studio.text.index('id="viewport"'))
+        for element in ('zoom', 'zoom-out', 'zoom-in'):
+            self.assertIn(f'id="{element}"', studio.text)
         self.assertNotIn('id="character-form"', studio.text)
-        for element in ('character-form', 'idle-file', 'work-file', 'crop-panel', 'character-list'):
+        self.assertNotIn('id="character-form"', catalog.text)
+        self.assertNotIn('默认头像', studio.text)
+        self.assertNotIn("new Option('默认头像'", self.client.get('/static/studio.js').text)
+        for element in ('crop-panel', 'character-list'):
             self.assertIn(f'id="{element}"', catalog.text)
-        form_at = catalog.text.index('id="character-form"')
-        self.assertLess(catalog.text.index('/static/agent-avatar/index.html'), form_at)
-        self.assertLess(catalog.text.index('/static/agent-avatar/AgentAvatarExtension.zip'), form_at)
+        self.assertIn('class="cast-grid"', catalog.text)
+        self.assertIn('cast-tile-new', catalog.text)
+        self.assertIn('id="character-picks"', studio.text)
+        for element in ('character-form', 'idle-file', 'work-file', 'idle-preview', 'work-preview'):
+            self.assertIn(f'id="{element}"', editor.text)
+        self.assertLess(catalog.text.index('/static/agent-avatar/index.html'), catalog.text.index('id="character-list"'))
+        self.assertLess(catalog.text.index('/static/agent-avatar/AgentAvatarExtension.zip'), catalog.text.index('id="character-list"'))
+        self.assertLess(editor.text.index('id="idle-preview"'), editor.text.index('id="work-preview"'))
+        self.assertLess(editor.text.index('id="work-file"'), editor.text.index('id="crop-stage"'))
+        self.assertIn('id="crop-panel"', editor.text)
+        self.assertIn('第一帧', editor.text)
+        created = self.post_character().json()
+        edit = self.client.get(f"/characters/{created['id']}/edit")
+        self.assertEqual(edit.status_code, 200)
+        self.assertIn('id="character-form"', edit.text)
 
     def test_config_includes_video_limits(self):
         config = self.client.get('/api/config')

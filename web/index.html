@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>数字人口播台</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261128-desktop-install">
-  <script defer src="/static/studio.js?v=20261128-desktop-install"></script>
+  <link rel="stylesheet" href="/static/style.css?v=20261205-preview-800">
+  <script defer src="/static/studio.js?v=20261205-preview-800"></script>
 </head>
 <body>
   <main class="studio">
@@ -40,9 +40,10 @@
             <div class="field"><label for="language">语言</label><select id="language" disabled></select></div>
           </div>
           <div class="field">
-            <label for="character">形象</label>
-            <select id="character" disabled></select>
-            <small>在形象管理中添加并框选头部。透明桌面形象使用绿幕素材。</small>
+            <span id="character-label">形象</span>
+            <div id="character-picks" class="character-picks" role="listbox" aria-labelledby="character-label"></div>
+            <select id="character" hidden disabled></select>
+            <small>点选一张已框选头部的形象。没有形象时请先到形象管理添加。</small>
           </div>
           <div class="actions">
             <button id="start" class="primary" type="submit" aria-keyshortcuts="Control+Enter Meta+Enter" disabled><span class="play-icon" aria-hidden="true"></span>开始口播</button>
@@ -57,6 +58,12 @@
           <h2 id="preview-heading">实时预览</h2>
           <div class="preview-tools">
             <p id="status" class="status" data-stage="idle" aria-live="polite"><span></span><b>等待口播</b></p>
+            <div class="preview-zoom" role="group" aria-label="形象缩放">
+              <button type="button" id="zoom-out" class="zoom-btn" aria-label="缩小">−</button>
+              <input id="zoom" type="range" min="60" max="200" value="100" step="10" aria-label="缩放比例">
+              <button type="button" id="zoom-in" class="zoom-btn" aria-label="放大">+</button>
+              <output id="zoom-value" for="zoom">100%</output>
+            </div>
             <button id="desktop-toggle" class="secondary desktop-toggle" type="button" aria-pressed="false" disabled>桌面形象</button>
           </div>
         </div>

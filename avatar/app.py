@@ -230,22 +230,37 @@ app.mount('/static', StaticFiles(directory=STATIC), name='static')
 app.include_router(desktop_router)
 
 
+def html_page(name: str):
+    return FileResponse(STATIC / name, headers={'Cache-Control': 'no-cache, must-revalidate'})
+
+
 @app.middleware('http')
 async def no_cache_assets(request, call_next):
     response = await call_next(request)
-    if request.url.path in ('/', '/characters') or request.url.path.startswith('/static/'):
+    path = request.url.path
+    if path in ('/', '/characters') or path.startswith('/static/') or path.startswith('/characters/'):
         response.headers['Cache-Control'] = 'no-cache, must-revalidate'
     return response
 
 
 @app.get('/')
 def index():
-    return FileResponse(STATIC / 'index.html', headers={'Cache-Control': 'no-cache, must-revalidate'})
+    return html_page('index.html')
 
 
 @app.get('/characters')
 def characters_page():
-    return FileResponse(STATIC / 'characters.html', headers={'Cache-Control': 'no-cache, must-revalidate'})
+    return html_page('characters.html')
+
+
+@app.get('/characters/new')
+def character_new_page():
+    return html_page('character-edit.html')
+
+
+@app.get('/characters/{character_id}/edit')
+def character_edit_page(character_id: str):
+    return html_page('character-edit.html')
 
 
 def catalog_http(exc: ValueError) -> HTTPException:

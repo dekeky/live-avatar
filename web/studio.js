@@ -56,11 +56,14 @@ function setClock(seconds) {
 function updateControls() {
   byId('character-count').textContent = `${script.value.length} / ${script.maxLength}`;
   const speaking = !!session?.speaking;
-  start.disabled = !configuration || speaking || !script.value.trim();
+  start.disabled = !configuration || speaking || !script.value.trim() || !character.value;
   stop.disabled = !speaking;
   speaker.disabled = language.disabled = !configuration || speaking;
   character.disabled = !configuration || speaking;
   importScript.disabled = !configuration || speaking;
+  for (const pick of document.querySelectorAll('#character-picks .character-pick')) {
+    pick.disabled = character.disabled;
+  }
 }
 
 function selectedCharacter() {
@@ -81,13 +84,57 @@ function resetPreview(message) {
 function fillCharacters(items) {
   characters = items;
   const previous = localStorage.getItem('avatar.characterId');
-  const initial = items.find((item) => item.crop)?.id ?? '';
-  character.replaceChildren(new Option('默认头像', ''));
+  character.replaceChildren();
   for (const item of items) {
     const label = item.crop ? item.name : `${item.name}（未框选头部）`;
     character.add(new Option(label, item.id));
   }
-  character.value = [...character.options].some((option) => option.value === previous) ? previous : initial;
+  const initial = items.find((item) => item.id === previous)?.id
+    ?? items.find((item) => item.crop)?.id
+    ?? items[0]?.id
+    ?? '';
+  character.value = initial;
+  if (initial) localStorage.setItem('avatar.characterId', initial);
+  paintCharacterPicks();
+}
+
+function paintCharacterPicks() {
+  const picks = byId('character-picks');
+  if (!picks) return;
+  picks.replaceChildren();
+  if (!characters.length) {
+    const note = document.createElement('p');
+    note.className = 'character-empty';
+    const lead = document.createTextNode('还没有形象。');
+    const link = document.createElement('a');
+    link.href = '/characters';
+    link.textContent = '去形象管理添加';
+    note.append(lead, link);
+    picks.append(note);
+    return;
+  }
+  for (const item of characters) {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.className = 'character-pick';
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', character.value === item.id ? 'true' : 'false');
+    option.disabled = character.disabled;
+    if (!item.crop) option.classList.add('is-pending');
+    const img = document.createElement('img');
+    img.src = item.portraitUrl;
+    img.alt = '';
+    const caption = document.createElement('span');
+    caption.textContent = item.name;
+    option.append(img, caption);
+    option.addEventListener('click', () => {
+      if (character.disabled) return;
+      character.value = item.id;
+      character.dispatchEvent(new Event('change'));
+      paintCharacterPicks();
+    });
+    picks.append(option);
+  }
 }
 
 const studioSource = new URL(document.currentScript.src);
@@ -297,6 +344,10 @@ function dropSession(current, stage, message) {
 
 function connectPreview() {
   if (session || !configuration) return session;
+  if (!character.value) {
+    showError('请先在形象管理中添加形象。');
+    return;
+  }
   showError();
   setStage('connecting');
   placeholder.textContent = '正在连接…';
@@ -305,7 +356,7 @@ function connectPreview() {
   try {
     const current = session = new PreviewSession();
     updateControls();
-    current.open(character.value || null).catch((failure) => {
+    current.open(character.value).catch((failure) => {
       current.fail(failure.message || '无法建立预览连接。');
     });
     return current;
@@ -346,6 +397,23 @@ character.addEventListener('change', () => {
   desktop?.setPoster(selectedCharacter()?.portraitUrl);
   if (desktop?.active || nativeDesktop?.active) connectPreview();
 });
+const zoomMin = 60;
+const zoomMax = 200;
+const zoomStep = 10;
+const zoomInput = byId('zoom');
+const zoomValue = byId('zoom-value');
+
+function currentZoom() {
+  return Number(zoomInput.value);
+}
+
+function setZoom(percent) {
+  const value = Math.min(zoomMax, Math.max(zoomMin, Math.round(percent / zoomStep) * zoomStep));
+  zoomInput.value = String(value);
+  zoomValue.textContent = `${value}%`;
+  video.style.transform = value === 100 ? '' : `scale(${value / 100})`;
+}
+
 viewport.addEventListener('click', () => connectPreview());
 viewport.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' || event.key === ' ') {
@@ -353,6 +421,14 @@ viewport.addEventListener('keydown', (event) => {
     connectPreview();
   }
 });
+viewport.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  setZoom(currentZoom() + (event.deltaY > 0 ? -zoomStep : zoomStep));
+}, { passive: false });
+byId('zoom-out').addEventListener('click', () => setZoom(currentZoom() - zoomStep));
+byId('zoom-in').addEventListener('click', () => setZoom(currentZoom() + zoomStep));
+zoomInput.addEventListener('input', () => setZoom(currentZoom()));
+setZoom(100);
 stop.addEventListener('click', () => {
   if (!session?.speaking) return;
   session.cancel();
@@ -362,9 +438,9 @@ form.addEventListener('submit', (event) => {
   event.preventDefault();
   if (start.disabled) return;
   const chosen = selectedCharacter();
-  if (character.value && !chosen?.crop) {
+  if (!chosen?.crop) {
     setStage('error');
-    showError('请先框选数字人头部。');
+    showError(chosen ? '请先框选数字人头部。' : '请先选择形象。');
     return;
   }
   showError();

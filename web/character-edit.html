@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>新建形象 · 实时数字人口播台</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261205-crop-below">
+  <script defer src="/static/character-edit.js?v=20261205-crop-below"></script>
+</head>
+<body>
+  <main class="studio">
+    <header class="masthead">
+      <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <h1>实时数字人口播台</h1>
+      <nav class="site-nav" aria-label="栏目">
+        <a href="/">口播台</a>
+        <a href="/characters">形象管理</a>
+      </nav>
+    </header>
+
+    <section class="card roster-card">
+      <div class="roster-toolbar">
+        <div class="roster-heading">
+          <h2 id="editor-title">新建形象</h2>
+          <p>先看预览，再框头部。口型只画在绿框里，框外的身体用口播视频循环。</p>
+        </div>
+        <a class="secondary" href="/characters">返回列表</a>
+      </div>
+      <form id="character-form">
+        <input id="character-id" type="hidden">
+        <div class="field">
+          <label for="character-name">名称</label>
+          <input id="character-name" type="text" maxlength="40" required autocomplete="off" placeholder="例如：李娜">
+        </div>
+        <div class="cast-wells">
+          <div class="cast-well" id="idle-well" data-well="idle">
+            <div class="cast-well-stage">
+              <p class="cast-well-empty" id="idle-empty">待机画面<span>没说话时循环播放，也可把文件拖到这里</span></p>
+              <video id="idle-preview" muted loop playsinline hidden></video>
+            </div>
+            <label class="cast-file-btn" for="idle-file">
+              <span id="idle-pick-label">选择待机视频</span>
+            </label>
+            <input id="idle-file" class="cast-file" type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v">
+          </div>
+          <div class="cast-well" id="work-well" data-well="work">
+            <div class="cast-well-stage" id="work-stage">
+              <p class="cast-well-empty" id="work-empty">口播画面<span>说话时循环播放，也可把文件拖到这里</span></p>
+              <video id="work-preview" muted loop playsinline hidden></video>
+            </div>
+            <label class="cast-file-btn" for="work-file">
+              <span id="work-pick-label">选择口播视频</span>
+            </label>
+            <input id="work-file" class="cast-file" type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v">
+          </div>
+        </div>
+        <div id="crop-panel" class="crop-panel crop-panel-edit" hidden>
+          <p id="crop-live-hint">下面是口播视频第一帧。拖动绿框框住脸，口型只画在框里。</p>
+          <div id="crop-host">
+            <div id="crop-stage" class="crop-stage">
+              <img id="crop-image" alt="口播视频第一帧">
+              <div id="crop-box" hidden>
+                <span class="crop-grid" aria-hidden="true"></span>
+                <span class="crop-handle" data-handle="nw"></span>
+                <span class="crop-handle" data-handle="n"></span>
+                <span class="crop-handle" data-handle="ne"></span>
+                <span class="crop-handle" data-handle="e"></span>
+                <span class="crop-handle" data-handle="se"></span>
+                <span class="crop-handle" data-handle="s"></span>
+                <span class="crop-handle" data-handle="sw"></span>
+                <span class="crop-handle" data-handle="w"></span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p id="error" class="error" role="alert" hidden></p>
+        <div class="actions">
+          <button id="save-character" class="primary" type="submit">保存形象</button>
+          <a id="cancel-character" class="secondary" href="/characters">取消</a>
+        </div>
+      </form>
+    </section>
+  </main>
+</body>
+</html>
