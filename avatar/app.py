@@ -10,6 +10,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import aiohttp
 import numpy as np
 from aiortc import RTCSessionDescription
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
@@ -18,10 +19,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from .characters import Character, CharacterCatalog, catalog_root
-from .composite import paste_heads, still_loop
+from .composite import LoopFrames, blend_heads, still_loop
 from .desktop import router as desktop_router, streams as desktop_streams
-from .engine import ROOT, DemoEngine, FlashHead, LocalQwen, SetupError, VideoSpec, demo_portrait, jpeg, resample
-from .protocol import LANGUAGES, MAX_CHARACTERS, MAX_NAME, MAX_PORTRAIT, MAX_TEXT, MAX_VIDEO, SPEAKERS, CropRequest, SessionOffer, SpeakCommand, SpeechRequest, split_script
+from .engine import ROOT, DemoEngine, FlashHead, LocalQwen, SetupError, VideoSpec, SpeechResampler, demo_portrait, jpeg
+from .protocol import (DEFAULT_SPEED, LANGUAGES, MAX_CHARACTERS, MAX_NAME, MAX_PORTRAIT, MAX_SPEED, MAX_TEXT, MAX_VIDEO,
+                       MIN_SPEED, SPEAKERS, AppendCommand, CropRequest, SessionOffer, SpeakCommand, SpeechRequest)
+from .pacing import VideoPacer
+from .speech import SpeechInput, prefetch, sections
 from .rtc import AvatarTrack, RtcMedia, advertise_sdp, create_peer
 
 logger = logging.getLogger('uvicorn.error').getChild(__name__)
@@ -53,149 +57,153 @@ class Studio:
     async def run_video(self, function, *args):
         return await asyncio.get_running_loop().run_in_executor(self.executor, partial(function, *args))
 
-    async def iter_speech(self, request: SpeechRequest, text: str):
-        loop = asyncio.get_running_loop()
-        queue = asyncio.Queue()
-
-        def produce():
-            try:
-                for chunk in self.tts.stream(request, text):
-                    asyncio.run_coroutine_threadsafe(queue.put(chunk), loop).result()
-                asyncio.run_coroutine_threadsafe(queue.put(None), loop).result()
-            except Exception as exc:
-                asyncio.run_coroutine_threadsafe(queue.put(exc), loop).result()
-
-        worker = asyncio.create_task(asyncio.to_thread(produce))
-        try:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                if isinstance(item, Exception):
-                    raise item
+    async def iter_speech(self, request, text, client):
+        if hasattr(self.tts, 'astream'):
+            async for item in self.tts.astream(client, request, text):
                 yield item
-        finally:
-            await worker
+        else:
+            iterator = self.tts.stream(request, text)
+            while (item := await asyncio.to_thread(next, iterator, None)) is not None:
+                yield item
+
+    async def audio_blocks(self, request, incoming):
+        spec = self.spec
+        buffer = np.empty(0, dtype=np.float32)
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=180)
+        async with aiohttp.ClientSession(timeout=timeout) as client:
+            async for text in sections(request.text, incoming):
+                if text is None:
+                    if len(buffer):
+                        yield buffer
+                        buffer = np.empty(0, dtype=np.float32)
+                    yield None
+                    continue
+                converter = None
+                async for audio, rate in self.iter_speech(request, text, client):
+                    if not len(audio) or rate <= 0 or not np.isfinite(audio).all():
+                        raise SetupError('Qwen3-TTS 返回了无效语音。')
+                    if converter is None:
+                        converter = SpeechResampler(rate, spec.sample_rate, request.speed)
+                    if converter.source != rate:
+                        raise SetupError('同一段语音的采样率发生变化。')
+                    buffer = np.concatenate((buffer, converter.push(audio)))
+                    while len(buffer) >= spec.chunk_samples:
+                        yield buffer[:spec.chunk_samples]
+                        buffer = buffer[spec.chunk_samples:]
+                if converter is None:
+                    raise SetupError('Qwen3-TTS 返回了空语音。')
+                buffer = np.concatenate((buffer, converter.finish()))
+                while len(buffer) >= spec.chunk_samples:
+                    yield buffer[:spec.chunk_samples]
+                    buffer = buffer[spec.chunk_samples:]
+        if len(buffer):
+            yield buffer
+
+    async def render_blocks(self, blocks, portrait_ready, loop_ready, socket, started):
+        spec = self.spec
+        first = True
+        async for samples in blocks:
+            if samples is None:
+                yield None
+                continue
+            if first:
+                if portrait_ready is not None:
+                    await portrait_ready
+                if loop_ready is not None:
+                    await asyncio.shield(loop_ready)
+                await socket.send_json({'type': 'status', 'stage': 'generating'})
+                logger.info('First render input ready in %.2fs', time.perf_counter() - started)
+                first = False
+            count = math.ceil(len(samples) * spec.fps / spec.sample_rate)
+            begin = time.perf_counter()
+            heads = None
+            if not self.voice_only:
+                padded = np.pad(samples, (0, spec.chunk_samples - len(samples)))
+                heads = await self.run_video(self.video.render, padded, count)
+            elapsed = time.perf_counter() - begin
+            if elapsed > spec.frames_per_chunk / spec.fps:
+                logger.info('Slow video render %.3fs per %d frames', elapsed, count)
+            yield samples, count, heads, elapsed
 
     async def begin_preview(self, socket: WebSocket, media: RtcMedia, idle_ready=None):
         media.configure(self.spec)
         idle = await idle_ready if idle_ready is not None else default_idle_frames(self)
         media.use_idle(idle)
         media.start_idle()
-        await socket.send_json({'type': 'meta', 'fps': self.spec.fps, 'sampleRate': self.spec.sample_rate})
+        await socket.send_json({'type': 'meta', 'fps': self.spec.fps, 'sampleRate': self.spec.sample_rate,
+                                'continuous': True, 'cancelAck': True})
         await socket.send_json({'type': 'status', 'stage': 'preview'})
 
     async def speak(self, socket: WebSocket, request: SpeechRequest, portrait: Path | None, media: RtcMedia,
-                    paste=None, portrait_ready=None, loop_ready=None):
-        sections = split_script(request.text)
-        spec = self.spec
+                    paste=None, portrait_ready=None, loop_ready=None, incoming=None):
         if media.stopped.is_set():
             return
-        media.speech_stop.clear()
-        media.spoken = 0
-        media.live_samples = 0
+        media.start_speech()
+        started = time.perf_counter()
         await socket.send_json({'type': 'status', 'stage': 'synthesizing'})
-        buffer = np.empty(0, dtype=np.float32)
-        started = False
-        spliced = False
-        splice_task = None
-        first_audio = time.perf_counter()
-        body = None
         cursor = 0
-        if loop_ready is None and paste is not None:
-            loader, _x, _y, _size = paste
-            loop_ready = asyncio.create_task(asyncio.to_thread(loader))
+        render_times, blend_times = [], []
+        peak_bytes = 0
+        own_loop = loop_ready is None and paste is not None
+        if own_loop:
+            loop_ready = asyncio.create_task(asyncio.to_thread(paste[0]))
         if portrait_ready is None and not self.voice_only:
             portrait_ready = asyncio.create_task(self.run_video(self.video.start, portrait))
-
-        async def render_chunk(samples: np.ndarray) -> bool:
-            nonlocal body, cursor, spliced, splice_task
-            if not spliced:
-                splice_task = asyncio.create_task(media.splice_to_live())
-                spliced = True
-            elif not await media.wait_for_generate_space():
-                return False
-            count = math.ceil(len(samples) * spec.fps / spec.sample_rate)
-            if self.voice_only:
-                if body is None:
-                    body = await loop_ready if loop_ready is not None else media.idle_frames
-                frames = body[(cursor + np.arange(count)) % len(body)]
-            else:
-                padded = np.pad(samples, (0, spec.chunk_samples - len(samples)))
-                begin = time.perf_counter()
-                frames = await self.run_video(self.video.render, padded, count)
-                if paste is not None:
-                    _loader, x, y, size = paste
-                    if body is None:
-                        body = await loop_ready
-                    frames = paste_heads(body, frames, x, y, size, start=cursor)
-                elapsed = time.perf_counter() - begin
-                if count == spec.frames_per_chunk and elapsed > count / spec.fps:
-                    logger.info('Video render %.2fs for %.2fs of video', elapsed, count / spec.fps)
-            cursor += len(frames)
-            if media_halted(media, live=True):
-                return False
-            media.put(samples, frames)
-            return True
-
-        async def pump(text: str) -> bool:
-            nonlocal buffer, started
-            async for audio, rate in self.iter_speech(request, text):
-                if media_halted(media, live=True):
-                    return False
-                if not len(audio) or rate <= 0 or not np.isfinite(audio).all():
-                    raise SetupError('Qwen3-TTS 返回了无效语音。')
-                if not started:
-                    if portrait_ready is not None:
-                        await portrait_ready
-                    if loop_ready is not None:
-                        await loop_ready
-                    await socket.send_json({'type': 'status', 'stage': 'generating'})
-                    logger.info('First audio after %.2fs (start+loop overlapped with ICE)', time.perf_counter() - first_audio)
-                    started = True
-                buffer = np.concatenate((buffer, resample(audio, rate, spec.sample_rate)))
-                while len(buffer) >= spec.chunk_samples:
-                    if not await render_chunk(buffer[:spec.chunk_samples]):
-                        return False
-                    buffer = buffer[spec.chunk_samples:]
-            return not media_halted(media, live=True)
-
         try:
-            for text in sections:
-                if not await pump(text):
-                    return
-            if portrait_ready is not None:
-                await portrait_ready
-            if loop_ready is not None:
-                await loop_ready
-            if len(buffer) and not await render_chunk(buffer):
-                return
-            if splice_task is not None:
-                await splice_task
-            if media.speech_stop.is_set():
+            # PCM is cheap. Keep six seconds ready, but only one set of generated heads ahead.
+            ahead = math.ceil(6 * self.spec.sample_rate / self.spec.chunk_samples)
+            async with prefetch(self.audio_blocks(request, incoming), ahead) as blocks:
+                renders = self.render_blocks(blocks, portrait_ready, loop_ready, socket, started)
+                async with prefetch(renders, 1) as frames:
+                    async for item in frames:
+                        if media_halted(media, live=True):
+                            return
+                        if item is None:
+                            if media.live_samples:
+                                await media.flush_speech()
+                            continue
+                        samples, count, heads, elapsed = item
+                        render_times.append(elapsed)
+                        begin = time.perf_counter()
+                        if self.voice_only:
+                            body = loop_ready.result() if loop_ready is not None else media.idle_frames
+                            video = LoopFrames(body, cursor, count)
+                        elif paste is not None:
+                            _, x, y, size = paste
+                            video = await asyncio.to_thread(blend_heads, loop_ready.result(), heads,
+                                                            x, y, size, start=cursor)
+                        else:
+                            video = heads
+                        blend_times.append(time.perf_counter() - begin)
+                        if not await media.enqueue(samples, video):
+                            return
+                        peak_bytes = max(peak_bytes, media.video_bytes())
+                        cursor += count
+            if media_halted(media, live=True):
                 return
             if not media.live_samples:
                 raise SetupError('没有可播放的音视频。')
+            # Commit a short final block before taking the end timestamp, including after underruns.
+            await media.flush_speech()
             live_end = media.end
             media.resume_idle()
             await media.wait_played(live_end)
-            if not media.stopped.is_set() and not media.speech_stop.is_set():
-                await socket.send_json({'type': 'done', 'seconds': media.live_samples / media.rate})
-                await socket.send_json({'type': 'status', 'stage': 'preview'})
         finally:
-            if splice_task is not None and not splice_task.done():
-                with suppress(Exception):
-                    await splice_task
+            if media._holding or media.pending:
+                media.cancel_speech()
             media.resume_idle()
-            if not media.stopped.is_set():
-                with suppress(RuntimeError, WebSocketDisconnect):
-                    await socket.send_json({'type': 'status', 'stage': 'preview'})
-            for task in (portrait_ready, loop_ready):
-                if task is not None and not task.done():
-                    task.cancel()
+            for task in (portrait_ready, loop_ready if own_loop else None):
                 if task is not None:
-                    with suppress(Exception):
-                        await task
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            if render_times:
+                logger.info('Playback %.2fs, render p95 %.0fms, blend p95 %.0fms, peak queue %.1f MiB, '
+                            'underruns %d, max gap ms %s, skipped video %d',
+                            media.spoken / media.rate, np.percentile(render_times, 95) * 1000,
+                            np.percentile(blend_times, 95) * 1000, peak_bytes / 2**20,
+                            media.underruns, media.peak_gap_ms, media.skipped_video)
+        if not media_halted(media, live=True):
+            await socket.send_json({'type': 'done', 'seconds': media.live_samples / media.rate})
 
 
 @asynccontextmanager
@@ -292,8 +300,8 @@ def list_characters():
 @app.post('/api/characters')
 async def create_character(name: str = Form(...), idle: UploadFile = File(...), work: UploadFile = File(...)):
     try:
-        character = app.state.catalog.create(
-            name, await idle.read(), idle.filename or '', await work.read(), work.filename or '')
+        character = await asyncio.to_thread(
+            app.state.catalog.create, name, await idle.read(), idle.filename or '', await work.read(), work.filename or '')
     except ValueError as exc:
         raise catalog_http(exc) from exc
     return character_json(character)
@@ -303,8 +311,8 @@ async def create_character(name: str = Form(...), idle: UploadFile = File(...), 
 async def update_character(character_id: str, name: str | None = Form(None),
                            idle: UploadFile | None = File(None), work: UploadFile | None = File(None)):
     try:
-        character = app.state.catalog.update(
-            character_id, name=name, idle=await maybe_upload(idle), work=await maybe_upload(work))
+        character = await asyncio.to_thread(
+            app.state.catalog.update, character_id, name=name, idle=await maybe_upload(idle), work=await maybe_upload(work))
     except ValueError as exc:
         raise catalog_http(exc) from exc
     return character_json(character)
@@ -345,6 +353,7 @@ def character_file(character_id: str, kind: str):
 def configuration():
     return {'demo': app.state.studio.demo, 'voiceOnly': app.state.studio.voice_only, 'desktopOverlay': True,
             'speakers': SPEAKERS, 'languages': LANGUAGES,
+            'minSpeed': MIN_SPEED, 'maxSpeed': MAX_SPEED, 'defaultSpeed': DEFAULT_SPEED,
             'maxText': MAX_TEXT, 'maxPortrait': MAX_PORTRAIT, 'maxVideo': MAX_VIDEO,
             'maxCharacters': MAX_CHARACTERS, 'maxName': MAX_NAME}
 
@@ -386,9 +395,84 @@ def session_assets(studio: Studio, character_id: str | None):
     return None, None, None, idle_ready, None
 
 
+async def session_commands(socket, studio, media, character, portrait, paste, loop_ready):
+    job = incoming = None
+
+    async def run(request, stream):
+        try:
+            if studio.lock.locked():
+                raise SetupError('推理服务正在处理另一个任务，请稍后重试。')
+            async with studio.lock:
+                await studio.speak(socket, request, portrait, media, paste, None, loop_ready, stream)
+        except (ValueError, SetupError) as exc:
+            media.cancel_speech()
+            await send_error(socket, str(exc))
+        except WebSocketDisconnect:
+            media.stop()
+            return
+        except Exception:
+            logger.exception('Avatar inference failed')
+            media.cancel_speech()
+            await send_error(socket, '推理失败，请查看服务端日志。')
+        if not media.stopped.is_set():
+            with suppress(RuntimeError, WebSocketDisconnect, OSError):
+                await socket.send_json({'type': 'status', 'stage': 'preview'})
+
+    async def cancel():
+        if job is not None and not job.done():
+            media.cancel_speech()
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+    try:
+        while not media.stopped.is_set():
+            message = await socket.receive_json()
+            if not isinstance(message, dict):
+                await send_error(socket, '请求格式无效。')
+                continue
+            kind = message.get('type')
+            if kind == 'close':
+                break
+            if kind == 'cancel':
+                await cancel()
+                await socket.send_json({'type': 'cancelled'})
+                continue
+            try:
+                if kind in ('append', 'finish'):
+                    if incoming is None or job is None or job.done():
+                        raise SetupError('没有可追加的口播任务。')
+                    if kind == 'finish':
+                        incoming.finish()
+                    else:
+                        incoming.append(AppendCommand.model_validate(message).text)
+                    continue
+                command = SpeakCommand.model_validate(message)
+                request = command.request
+                if request.speaker not in SPEAKERS or request.language not in LANGUAGES:
+                    raise SetupError('请选择支持的音色和语言。')
+                if character is not None and not character.crop:
+                    raise SetupError('请先框选数字人头部。')
+                # Only a validated speak replaces this session's turn. A cancel
+                # acknowledgement here would mark the new turn as stopped.
+                await cancel()
+                incoming = SpeechInput() if command.continuous else None
+                job = asyncio.create_task(run(request, incoming))
+            except ValidationError as exc:
+                detail = next((error['msg'] for error in exc.errors() if error.get('msg')), '')
+                await send_error(socket, detail.removeprefix('Value error, ').strip() or '请求格式无效。')
+            except SetupError as exc:
+                await send_error(socket, str(exc))
+    finally:
+        media.stop()
+        await cancel()
+
+
 async def run_preview_session(socket: WebSocket):
     origin = socket.headers.get('origin')
-    if origin and urlsplit(origin).netloc.lower() != socket.headers.get('host', '').lower():
+    agent_socket = socket.url.path in ('/ws/agent-session', '/ws/agent-avatar')
+    extension_id = os.getenv('AVATAR_EXTENSION_ID', 'cekiccjaojcpefjhckncogpaheekajea')
+    extension = agent_socket and origin == f'chrome-extension://{extension_id}'
+    if origin and not extension and urlsplit(origin).netloc.lower() != socket.headers.get('host', '').lower():
         await socket.close(code=1008)
         return
 
@@ -396,9 +480,9 @@ async def run_preview_session(socket: WebSocket):
     studio = app.state.studio
     media = RtcMedia()
     connection_ready = asyncio.Event()
-    reporter = peer = idle_ready = loop_ready = None
+    reporter = peer = pacer = idle_ready = loop_ready = None
     desktop_token = None
-    speaking = False
+    commands = stopping = None
     try:
         request_data = await asyncio.wait_for(socket.receive_text(), 15)
         if len(request_data) > 60_000:
@@ -429,12 +513,15 @@ async def run_preview_session(socket: WebSocket):
             await peer.setRemoteDescription(RTCSessionDescription(sdp=offer.sdp, type='offer'))
             if sorted(track.kind for track in peer.getTransceivers()) != ['audio', 'video']:
                 raise SetupError('WebRTC 请求需要一条音轨和一条视频轨。')
-            peer.addTrack(AvatarTrack(media, 'audio'))
-            peer.addTrack(AvatarTrack(media, 'video'))
+            audio_sender = peer.addTrack(AvatarTrack(media, 'audio'))
+            video_sender = peer.addTrack(AvatarTrack(media, 'video'))
             answer = await peer.createAnswer()
             await asyncio.wait_for(peer.setLocalDescription(answer), 15)
             if any(track.currentDirection != 'sendonly' for track in peer.getTransceivers()):
                 raise SetupError('WebRTC 客户端必须能接收音频和视频。')
+            if video_sender.transport is not audio_sender.transport:
+                raise SetupError('WebRTC 客户端需支持音视频共用 BUNDLE 连接。')
+            pacer = VideoPacer.install(video_sender, audio_sender, media)
             logger.info('WebRTC answer in %.2fs gather=%s', time.perf_counter() - ice_begin, peer.iceGatheringState)
             await socket.send_json({'type': 'answer', 'sdp': advertise_sdp(peer.localDescription.sdp, socket.headers.get('host'))})
             await asyncio.wait_for(connection_ready.wait(), 8)
@@ -454,47 +541,11 @@ async def run_preview_session(socket: WebSocket):
         idle_ready = None
         reporter = asyncio.create_task(report_playback(socket, media))
 
-        while not media.stopped.is_set():
-            message = await socket.receive_json()
-            if not isinstance(message, dict):
-                await send_error(socket, '请求格式无效。')
-                continue
-            kind = message.get('type')
-            if kind == 'close':
-                break
-            if kind == 'cancel':
-                media.cancel_speech()
-                continue
-            if kind != 'speak':
-                await send_error(socket, '请求格式无效。')
-                continue
-            command = SpeakCommand.model_validate(message)
-            request = command.request
-            if request.speaker not in SPEAKERS or request.language not in LANGUAGES:
-                await send_error(socket, '请选择支持的音色和语言。')
-                continue
-            if not split_script(request.text):
-                await send_error(socket, '请输入要朗读的文稿。')
-                continue
-            if character is not None and not character.crop:
-                await send_error(socket, '请先框选数字人头部。')
-                continue
-            if speaking or studio.lock.locked():
-                await send_error(socket, '推理服务正在处理另一个任务，请稍后重试。')
-                continue
-            speaking = True
-            try:
-                async with studio.lock:
-                    await studio.speak(socket, request, portrait, media, paste, None, loop_ready)
-            except (ValueError, SetupError) as exc:
-                await send_error(socket, str(exc))
-                media.resume_idle()
-            except Exception:
-                logger.exception('Avatar inference failed')
-                await send_error(socket, '推理失败，请查看服务端日志。')
-                media.resume_idle()
-            finally:
-                speaking = False
+        commands = asyncio.create_task(session_commands(socket, studio, media, character, portrait, paste, loop_ready))
+        stopping = asyncio.create_task(media.stopped.wait())
+        await asyncio.wait((commands, stopping), return_when=asyncio.FIRST_COMPLETED)
+        if commands.done():
+            await commands
     except WebSocketDisconnect:
         pass
     except json.JSONDecodeError:
@@ -512,19 +563,24 @@ async def run_preview_session(socket: WebSocket):
         media.stop()
         if desktop_token is not None:
             desktop_streams.unbind(desktop_token, media)
-        for task in (reporter, idle_ready, loop_ready):
+        for task in (commands, stopping, reporter, media._idle_task, idle_ready, loop_ready):
             if task is not None:
                 task.cancel()
                 with suppress(asyncio.CancelledError, Exception):
                     await task
         if peer is not None:
-            await peer.close()
+            try:
+                await peer.close()
+            finally:
+                if pacer is not None:
+                    await pacer.close()
         with suppress(RuntimeError, WebSocketDisconnect):
             await socket.close()
 
 
 @app.websocket('/ws/session')
 @app.websocket('/ws/agent-session')
+@app.websocket('/ws/agent-avatar')
 async def session_socket(socket: WebSocket):
     await run_preview_session(socket)
 

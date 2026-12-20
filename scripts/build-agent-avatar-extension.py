@@ -44,13 +44,13 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     parts = []
     for path in PARTS:
-        module = (ROOT / path).read_text()
+        module = (ROOT / path).read_text(encoding='utf-8')
         parts.append(re.sub(r'^(?:import .+;\n|export )', '', module, flags=re.M))
-    (output / 'content.js').write_text("(() => {\n'use strict';\n" + '\n'.join(parts) + '\n})();\n')
-    manifest = json.loads((EXTENSION / 'manifest.json').read_text())
+    (output / 'content.js').write_text("(() => {\n'use strict';\n" + '\n'.join(parts) + '\n})();\n', encoding='utf-8')
+    manifest = json.loads((EXTENSION / 'manifest.json').read_text(encoding='utf-8'))
     if args.store:
         manifest.pop('key', None)
-    (output / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')
+    (output / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     for name in ASSETS:
         target = output / name
         target.parent.mkdir(parents=True, exist_ok=True)

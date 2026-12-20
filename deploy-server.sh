@@ -52,6 +52,7 @@ install_dependencies() {
     "$conda" create -y --prefix "$tts_env" --override-channels -c conda-forge python=3.12 pip sox
   fi
 
+  "$flash_python" "$project_dir/scripts/prepare-flashhead.py" "$flash_repo"
   "$flash_python" -m pip install --index-url "$torch_index" torch==2.7.1 torchvision==0.22.1 xformers==0.0.31
   "$flash_python" -m pip install -r "$project_dir/requirements-flash.txt" ninja packaging setuptools wheel
   "$tts_python" -m pip install --index-url "$torch_index" torch==2.7.1 torchaudio==2.7.1

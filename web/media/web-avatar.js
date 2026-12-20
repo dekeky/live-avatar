@@ -11,6 +11,9 @@ export class WebAvatar {
     this.canvas = root.getElementById('avatar-frame');
     this.button = root.getElementById('avatar-toggle');
     this.context = this.canvas.getContext('2d', { willReadFrequently: true });
+    this.sample = document.createElement('canvas');
+    this.sample.width = this.sample.height = 24;
+    this.probe = this.sample.getContext('2d', { willReadFrequently: true });
     this.enabled = Boolean(this.context);
     this.hasFrame = false;
     this.renderedAt = -Infinity;
@@ -71,7 +74,9 @@ export class WebAvatar {
 
   stopFrames() {
     if (this.background) clearTimeout(this.frameRequest);
-    else if (this.frameRequest) cancelAnimationFrame(this.frameRequest);
+    else if (this.frameRequest && this.video.cancelVideoFrameCallback) {
+      this.video.cancelVideoFrameCallback(this.frameRequest);
+    } else if (this.frameRequest) cancelAnimationFrame(this.frameRequest);
     this.frameRequest = 0;
   }
 
@@ -79,7 +84,9 @@ export class WebAvatar {
     if (!this.frameRequest && this.enabled && this.video.srcObject) {
       this.frameRequest = this.background
         ? setTimeout(() => this.renderVideo(performance.now()), 50)
-        : requestAnimationFrame(this.renderVideo);
+        : this.video.requestVideoFrameCallback
+          ? this.video.requestVideoFrameCallback(this.renderVideo)
+          : requestAnimationFrame(this.renderVideo);
     }
   }
 
@@ -88,7 +95,7 @@ export class WebAvatar {
     const { currentTime, readyState, videoWidth, videoHeight } = this.video;
     if (!this.enabled || !this.video.srcObject) return;
     if (readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && currentTime !== this.renderedTime
-        && videoWidth && videoHeight && now - this.renderedAt >= 30) {
+        && videoWidth && videoHeight && (this.video.requestVideoFrameCallback || now - this.renderedAt >= 30)) {
       this.renderedTime = currentTime;
       this.renderedAt = now;
       this.draw(this.video, videoWidth, videoHeight);
@@ -106,8 +113,10 @@ export class WebAvatar {
     }
     this.context.clearRect(0, 0, w, h);
     this.context.drawImage(source, 0, 0, w, h);
-    const frame = this.context.getImageData(0, 0, w, h);
-    if (hasGreenBackdrop(frame)) {
+    // Read only the 24x24 probe on ordinary white/solid backgrounds.
+    this.probe.drawImage(source, 0, 0, 24, 24);
+    if (hasGreenBackdrop(this.probe.getImageData(0, 0, 24, 24))) {
+      const frame = this.context.getImageData(0, 0, w, h);
       keyGreen(frame.data);
       this.context.putImageData(frame, 0, 0);
     }

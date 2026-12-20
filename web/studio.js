@@ -7,6 +7,8 @@ const scriptFile = byId('script-file');
 const importScript = byId('import-script');
 const speaker = byId('speaker');
 const language = byId('language');
+const speed = byId('speed');
+const speedValue = byId('speed-value');
 const character = byId('character');
 const video = byId('video');
 const viewport = byId('viewport');
@@ -26,6 +28,12 @@ const stageNames = {
   synthesizing: '正在合成语音', generating: '正在生成画面', buffering: '正在缓冲',
   playing: '口播中', done: '已播完', stopped: '已停止', error: '口播失败',
 };
+/** Keep Chinese, English, digits, whitespace, and common CN/EN punctuation. */
+const DISALLOWED_SCRIPT_CHARS = /[^\u4e00-\u9fff\u3400-\u4dbfa-zA-Z0-9\s。，、；：？！…—～·「」『』（）【】《》〈〉\u201c\u201d\u2018\u2019\u2026\u2014\u2013.,;:!?\'\"()[\]{}\-_\/\\]+/g;
+
+function filterScriptText(text) {
+  return String(text || '').replace(DISALLOWED_SCRIPT_CHARS, '');
+}
 let configuration;
 let session;
 let desktop;
@@ -56,11 +64,11 @@ function setClock(seconds) {
 function updateControls() {
   byId('character-count').textContent = `${script.value.length} / ${script.maxLength}`;
   const speaking = !!session?.speaking;
-  start.disabled = !configuration || speaking || !script.value.trim() || !character.value;
+  start.disabled = !configuration || session?.cancelling || !script.value.trim() || !character.value;
   stop.disabled = !speaking;
-  speaker.disabled = language.disabled = !configuration || speaking;
+  speaker.disabled = language.disabled = speed.disabled = !configuration || speaking;
   character.disabled = !configuration || speaking;
-  importScript.disabled = !configuration || speaking;
+  importScript.disabled = !configuration;
   for (const pick of document.querySelectorAll('#character-picks .character-pick')) {
     pick.disabled = character.disabled;
   }
@@ -167,6 +175,64 @@ studioModule('./desktop-pip.js').then(({ DesktopPreview }) => {
   byId('browser-pip-toggle').hidden = true;
 });
 
+function monitorPlayback(connection, signal, target) {
+  let previous;
+  let presented = 0;
+  let callback;
+  let polling = false;
+  const countFrame = () => {
+    if (signal.aborted) return;
+    presented++;
+    callback = video.requestVideoFrameCallback(countFrame);
+  };
+  if (video.requestVideoFrameCallback) callback = video.requestVideoFrameCallback(countFrame);
+  const timer = setInterval(async () => {
+    if (signal.aborted || polling || document.hidden) {
+      previous = undefined;
+      return;
+    }
+    polling = true;
+    try {
+      const stats = await connection.getStats();
+      if (signal.aborted) return;
+      const audio = Array.from(stats.values()).find(s => s.type === 'inbound-rtp' && s.kind === 'audio');
+      for (const stat of stats.values()) {
+        if (stat.type !== 'inbound-rtp' || stat.kind !== 'video') continue;
+        const current = {
+          time: performance.now(), ssrc: stat.ssrc, bytes: stat.bytesReceived,
+          frames: video.requestVideoFrameCallback ? presented : stat.framesDecoded,
+          lost: stat.packetsLost || 0, received: stat.packetsReceived || 0,
+        };
+        if (previous && current.ssrc === previous.ssrc && current.frames != null && previous.frames != null) {
+          const elapsed = Math.max(1, current.time - previous.time);
+          const fps = Math.round(1000 * (current.frames - previous.frames) / elapsed);
+          const mbps = 8 * (current.bytes - previous.bytes) / (1000 * elapsed);
+          const lost = Math.max(0, current.lost - previous.lost);
+          const total = Math.max(1, current.received - previous.received + lost);
+          const metric = video.requestVideoFrameCallback ? '播放' : '解码';
+          frameRate.textContent = metric + ' ' + fps + ' FPS · 丢包 ' + (lost * 100 / total).toFixed(1) + '%';
+          frameRate.title = '目标 ' + target + ' FPS · 视频抖动 ' + Math.round((stat.jitter || 0) * 1000) + ' ms'
+            + (Number.isFinite(mbps) && mbps >= 0 ? ' · 视频接收 ' + mbps.toFixed(2) + ' Mbps' : '')
+            + '\n累计丢帧 ' + (stat.framesDropped ?? '—') + ' · 累计冻结 ' + (stat.freezeCount ?? '—')
+            + (audio ? '\n音频抖动 ' + Math.round((audio.jitter || 0) * 1000)
+              + ' ms · 音频累计丢包 ' + (audio.packetsLost ?? '—') : '');
+        }
+        previous = current;
+        break;
+      }
+    } catch {
+      // Stats are optional. A browser lacking them must still be able to play.
+    } finally {
+      polling = false;
+    }
+  }, 1000);
+  signal.addEventListener('abort', () => {
+    clearInterval(timer);
+    if (callback != null) video.cancelVideoFrameCallback?.(callback);
+    frameRate.removeAttribute('title');
+  }, { once: true });
+}
+
 class PreviewSession {
   constructor() {
     this.connection = new RTCPeerConnection({ bundlePolicy: 'max-bundle' });
@@ -251,10 +317,20 @@ class PreviewSession {
   async receive(data) {
     if (this.closed) return;
     const event = JSON.parse(data);
+    if (event.type === 'cancelled') {
+      this.cancelling = false;
+      this.speaking = false;
+      setStage('stopped');
+      updateControls();
+      return;
+    }
+    if (this.cancelling && (event.type === 'playback' || event.type === 'done' || event.type === 'status')) return;
     if (event.type === 'answer') {
       await this.connection.setRemoteDescription({ type: 'answer', sdp: event.sdp });
     } else if (event.type === 'meta') {
-      frameRate.textContent = event.fps + ' FPS';
+      this.hasCancelAck = Boolean(event.cancelAck);
+      frameRate.textContent = '目标 ' + event.fps + ' FPS';
+      monitorPlayback(this.connection, this.abort.signal, event.fps);
     } else if (event.type === 'status' || event.type === 'playback') {
       const preview = event.type === 'status' && event.stage === 'preview';
       if (preview) {
@@ -291,18 +367,28 @@ class PreviewSession {
   }
 
   speak(request) {
-    if (this.closed || this.speaking) return;
+    if (this.closed || this.cancelling) return;
+    const text = filterScriptText(request?.text).trim();
+    if (!text) {
+      this.speaking = false;
+      setStage('error');
+      showError('文稿仅支持中英文和标点符号');
+      updateControls();
+      return;
+    }
+    const payload = { ...request, text };
     this.speaking = true;
     if (this.connected) {
-      this.socket.send(JSON.stringify({ type: 'speak', request }));
+      this.socket.send(JSON.stringify({ type: 'speak', request: payload }));
     } else {
-      this.pendingSpeech = request;
+      this.pendingSpeech = payload;
     }
     updateControls();
   }
 
   cancel() {
     if (this.connected && this.socket?.readyState === WebSocket.OPEN) {
+      this.cancelling = this.hasCancelAck;
       this.socket.send(JSON.stringify({ type: 'cancel' }));
     }
     this.pendingSpeech = null;
@@ -381,8 +467,8 @@ scriptFile.addEventListener('change', async () => {
   if (!file) return;
   try {
     if (file.size > configuration.maxText * 4 + 3) throw new Error(`文稿最多 ${configuration.maxText} 个字符。`);
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()).trim();
-    if (!text) throw new Error('文稿为空。');
+    const text = filterScriptText(new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())).trim();
+    if (!text) throw new Error('文稿仅支持中英文和标点符号。');
     if (text.length > configuration.maxText) throw new Error(`文稿最多 ${configuration.maxText} 个字符。`);
     script.value = text;
     showError();
@@ -449,8 +535,23 @@ form.addEventListener('submit', (event) => {
     text: script.value.trim(),
     speaker: speaker.value,
     language: language.value,
+    speed: Number(speed.value),
   });
 });
+
+function formatSpeed(value) {
+  const rate = Math.round(Number(value) * 10) / 10;
+  const pretty = `${rate.toFixed(1)}×`;
+  return { pretty, normal: Math.abs(rate - 1) < 1e-9 };
+}
+
+function setSpeedLabel() {
+  const { pretty, normal } = formatSpeed(speed.value);
+  speedValue.textContent = normal ? `${pretty} 正常` : pretty;
+  speed.setAttribute('aria-valuenow', speed.value);
+  speed.setAttribute('aria-valuetext', normal ? `${pretty} 正常` : pretty);
+}
+speed.addEventListener('input', setSpeedLabel);
 
 updateControls();
 resetPreview();
@@ -462,6 +563,11 @@ Promise.all([fetch('/api/config'), fetch('/api/characters')]).then((responses) =
   nativeDesktop?.setEnabled(Boolean(config.desktopOverlay));
   for (const voice of config.speakers) speaker.add(new Option(voice.replaceAll('_', ' '), voice));
   for (const name of config.languages) language.add(new Option(languageNames[name], name));
+  speed.min = config.minSpeed;
+  speed.max = config.maxSpeed;
+  speed.step = 0.1;
+  speed.value = config.defaultSpeed;
+  setSpeedLabel();
   script.maxLength = config.maxText;
   if (config.demo) {
     byId('mode').hidden = false;

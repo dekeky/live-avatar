@@ -1,3 +1,10 @@
+/** Keep Chinese, English, digits, whitespace, and common CN/EN punctuation. */
+const DISALLOWED_SCRIPT_CHARS = /[^\u4e00-\u9fff\u3400-\u4dbfa-zA-Z0-9\s。，、；：？！…—～·「」『』（）【】《》〈〉\u201c\u201d\u2018\u2019\u2026\u2014\u2013.,;:!?\'\"()[\]{}\-_\/\\]+/g;
+
+export function filterScriptText(text) {
+  return String(text || '').replace(DISALLOWED_SCRIPT_CHARS, '');
+}
+
 export class PreviewSession {
   constructor(video, characterId, report, connect = (url) => new WebSocket(url)) {
     this.video = video;
@@ -77,6 +84,7 @@ export class PreviewSession {
       await this.connection.setRemoteDescription({ type: 'answer', sdp: event.sdp });
       return;
     }
+    if (event.type === 'meta') this.continuous = Boolean(event.continuous);
     const initialPreview = event.type === 'status' && event.stage === 'preview' && !this.connected;
     if (initialPreview) {
       this.connected = true;
@@ -85,7 +93,7 @@ export class PreviewSession {
     if (event.stage === 'synthesizing' || event.stage === 'generating' || event.stage === 'playing') {
       this.speaking = true;
     }
-    if (event.type === 'done' || event.type === 'error') this.speaking = false;
+    if (event.type === 'done' || event.type === 'cancelled' || event.type === 'error') this.speaking = false;
     if (event.type === 'error' && !this.connected) {
       this.fail(event.message);
       return;
@@ -98,15 +106,38 @@ export class PreviewSession {
     this.report(event);
   }
 
-  speak(request) {
+  speak(request, continuous = false) {
     if (this.closed || this.speaking) return;
+    const text = filterScriptText(request?.text).trim();
+    if (!text) {
+      this.speaking = false;
+      this.report({ type: 'error', message: '文稿仅支持中英文和标点符号' });
+      this.report({ type: 'controls' });
+      return;
+    }
+    const payload = { ...request, text };
     this.speaking = true;
     if (this.connected) {
-      this.socket.send(JSON.stringify({ type: 'speak', request }));
+      const command = { type: 'speak', request: payload };
+      if (continuous && this.continuous) command.continuous = true;
+      this.socket.send(JSON.stringify(command));
     } else {
-      this.pendingSpeech = request;
+      this.pendingSpeech = payload;
     }
     this.report({ type: 'controls' });
+  }
+
+  append(text) {
+    const clean = filterScriptText(text).trim();
+    if (clean && this.connected && this.speaking && this.continuous) {
+      this.socket.send(JSON.stringify({ type: 'append', text: clean }));
+    }
+  }
+
+  finish() {
+    if (this.connected && this.speaking && this.continuous) {
+      this.socket.send(JSON.stringify({ type: 'finish' }));
+    }
   }
 
   cancel() {

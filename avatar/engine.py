@@ -4,13 +4,15 @@ import os
 import struct
 import subprocess
 import tempfile
-from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+import aiohttp
+import av
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 from scipy.signal import resample_poly
@@ -113,6 +115,49 @@ def resample(audio: np.ndarray, source: int, target: int) -> np.ndarray:
     return resample_poly(audio, target // divisor, source // divisor).astype(np.float32)
 
 
+def speed_audio(audio: np.ndarray, speed: float) -> np.ndarray:
+    """Change playback duration by rate-resampling (pitch shifts with speed)."""
+    if speed == 1.0:
+        return audio
+    ratio = Fraction(speed).limit_denominator(1000)
+    return resample_poly(audio, ratio.denominator, ratio.numerator).astype(np.float32)
+
+
+class SpeechResampler:
+    """Use a continuous polyphase filter for both rate conversion and pitch-shifting speed."""
+
+    def __init__(self, source: int, target: int, speed: float):
+        if source <= 0 or target <= 0:
+            raise SetupError('语音采样率无效。')
+        self.source = source
+        self.rate = max(1, round(source * speed))
+        self.target = target
+        self.convert = (None if self.rate == target else
+                        av.AudioResampler(format='flt', layout='mono', rate=target))
+        self.samples = self.emitted = 0
+
+    def push(self, samples: np.ndarray) -> np.ndarray:
+        if self.convert is None:
+            return samples
+        self.samples += len(samples)
+        frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(samples[None], dtype=np.float32),
+                                           format='flt', layout='mono')
+        frame.sample_rate = self.rate
+        result = self.convert.resample(frame)
+        audio = (np.concatenate([f.to_ndarray()[0] for f in result]) if result
+                 else np.empty(0, dtype=np.float32))
+        self.emitted += len(audio)
+        return audio
+
+    def finish(self) -> np.ndarray:
+        if self.convert is None:
+            return np.empty(0, dtype=np.float32)
+        # Supply right-hand filter context even for a final fragment shorter than the filter.
+        total = (self.samples * self.target + self.rate - 1) // self.rate
+        remaining = max(0, total - self.emitted)
+        return self.push(np.zeros(128 + math.ceil(64 * self.rate / self.target), np.float32))[:remaining]
+
+
 def _read_exact(stream, size: int) -> bytes:
     chunks = []
     remaining = size
@@ -129,9 +174,32 @@ class LocalQwen:
     def __init__(self):
         self.url = os.environ.get('AVATAR_TTS_URL', 'http://127.0.0.1:8021').rstrip('/')
 
+    async def astream(self, client: aiohttp.ClientSession, script: SpeechRequest, text: str):
+        # Cancelling the consumer closes the HTTP response, including while awaiting the first PCM.
+        body = SpeechRequest(text=text, speaker=script.speaker, language=script.language)
+        try:
+            async with client.post(self.url + '/synthesize', json=body.model_dump(exclude={'speed'})) as resp:
+                if resp.status != 200:
+                    raise SetupError(f'Qwen3-TTS 合成失败（HTTP {resp.status}）。')
+                read = resp.content.readexactly
+                rate = struct.unpack('<I', await read(4))[0]
+                if not 8000 <= rate <= 192000:
+                    raise SetupError('Qwen3-TTS 返回了无效采样率。')
+                while True:
+                    count = struct.unpack('<I', await read(4))[0]
+                    if not count:
+                        return
+                    if count > 16 * 1024 * 1024:
+                        raise SetupError('Qwen3-TTS 返回的语音分段过长。')
+                    samples = np.frombuffer(await read(count * 2), dtype='<i2')
+                    yield samples.astype(np.float32) / 32768, rate
+        except (aiohttp.ClientError, EOFError, TimeoutError) as exc:
+            raise SetupError('Qwen3-TTS 流中断或响应超时。') from exc
+
     def stream(self, script: SpeechRequest, text: str) -> Iterator[tuple[np.ndarray, int]]:
         body = SpeechRequest(text=text, speaker=script.speaker, language=script.language)
-        request = Request(self.url + '/synthesize', data=body.model_dump_json().encode('utf-8'),
+        # Keep speed off the TTS wire so an older worker (extra=forbid) still accepts the body.
+        request = Request(self.url + '/synthesize', data=body.model_dump_json(exclude={'speed'}).encode('utf-8'),
                           headers={'Content-Type': 'application/json'})
         try:
             with urlopen(request, timeout=180) as response:
@@ -213,11 +281,12 @@ class FlashHead:
             self.api.get_base_data(self.pipeline, cond_image_path_or_dir=str(portrait),
                                    base_seed=42, use_face_crop=False)
         history_samples = self.spec.sample_rate * self.params['cached_audio_duration']
-        self.history = deque(np.zeros(history_samples, dtype=np.float32), maxlen=history_samples)
+        self.history = np.zeros(history_samples, dtype=np.float32)
 
     def render(self, audio: np.ndarray, frame_count: int) -> np.ndarray:
-        self.history.extend(audio)
-        history = np.fromiter(self.history, dtype=np.float32, count=len(self.history))
+        history = self.history
+        history[:-len(audio)] = history[len(audio):]
+        history[-len(audio):] = audio
         end = self.params['cached_audio_duration'] * self.spec.fps
         start = end - self.params['frame_num']
         motion = self.params['motion_frames_num']

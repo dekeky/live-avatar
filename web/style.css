@@ -53,6 +53,36 @@ h1, h2, p { margin: 0; }
 .editor textarea:focus-visible { outline: none; }
 .editor output { padding: 5px 12px 9px; color: var(--muted); font-size: .75rem; text-align: right; font-variant-numeric: tabular-nums; }
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.form-row-three { grid-template-columns: 1fr 1fr 1.15fr; }
+.speed-field .label-row { align-items: center; }
+.speed-field #speed-value {
+  min-width: 4.6em;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #1a2a2f;
+  color: var(--accent);
+  font-size: .92rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .02em;
+  text-align: right;
+}
+.speed-control { display: grid; gap: 6px; min-width: 0; }
+.speed-control input[type="range"] {
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.speed-scale {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: .72rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  padding: 0 1px;
+}
 select, input[type="text"] { border: 1px solid #3d5159; border-radius: 9px; min-height: 42px; padding: 0 12px; width: 100%; background: #131d22; color: inherit; }
 select { padding: 0 9px; }
 .file-row { min-width: 0; display: flex; gap: 6px; align-items: center; }
@@ -187,6 +217,8 @@ a.primary, a.secondary, a.ghost-button { display: inline-flex; justify-content: 
   .viewport { min-height: min(58vh, 560px); }
   .cast-wells { grid-template-columns: 1fr; }
   .roster-toolbar { flex-wrap: wrap; }
+  .form-row-three { grid-template-columns: 1fr 1fr; }
+  .form-row-three .field:last-child { grid-column: 1 / -1; }
 }
 @media (max-width: 440px) {
   .studio { padding-top: 23px; }

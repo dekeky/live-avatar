@@ -2,7 +2,7 @@ import asyncio
 import logging
 import os
 import struct
-import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from contextlib import asynccontextmanager
 
@@ -13,7 +13,6 @@ from fastapi.responses import StreamingResponse
 from .protocol import LANGUAGES, SPEAKERS, SpeechRequest
 
 logger = logging.getLogger('uvicorn.error').getChild(__name__)
-lock = threading.Lock()
 
 
 def chunk_size() -> int:
@@ -86,11 +85,16 @@ def warm_model():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.model = await asyncio.to_thread(warm_model)
+    # Model warm-up, iterator steps and cancellation cleanup must use the same CUDA worker.
+    app.state.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='tts')
+    app.state.lock = asyncio.Lock()
     try:
+        app.state.model = await asyncio.get_running_loop().run_in_executor(app.state.executor, warm_model)
         yield
     finally:
-        del app.state.model
+        app.state.executor.shutdown(wait=True, cancel_futures=True)
+        if hasattr(app.state, 'model'):
+            del app.state.model
 
 
 app = FastAPI(title='Qwen3-TTS worker', lifespan=lifespan)
@@ -108,12 +112,20 @@ def synthesize(request: SpeechRequest):
     if request.speaker not in SPEAKERS or request.language not in LANGUAGES:
         raise HTTPException(422, 'Unsupported speaker or language')
 
-    def generate():
-        with lock:
+    async def generate():
+        loop = asyncio.get_running_loop()
+        executor = app.state.executor
+        async with app.state.lock:
+            packets = pcm_frames(app.state.model, request)
             try:
-                yield from pcm_frames(app.state.model, request)
+                while (packet := await loop.run_in_executor(executor, next, packets, None)) is not None:
+                    yield packet
             except ValueError:
                 logger.exception('Qwen3-TTS generation failed')
                 raise
+            finally:
+                # If the client left mid-inference, queue cleanup behind the in-flight step.
+                # Never close the iterator from another thread while it is executing.
+                await asyncio.shield(loop.run_in_executor(executor, packets.close))
 
     return StreamingResponse(generate(), media_type='application/octet-stream')

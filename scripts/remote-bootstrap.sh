@@ -62,6 +62,8 @@ log "Installing TTS Python packages into existing py312"
   exit 1
 }
 
+"$FLASH_ENV/bin/python" "$APP_DIR/scripts/prepare-flashhead.py" "$APP_DIR/vendor/SoulX-FlashHead"
+
 log "Downloading FlashHead weights"
 "$FLASH_ENV/bin/python" -m pip install "huggingface_hub[cli]>=0.34,<1"
 export HF_HUB_ENABLE_HF_TRANSFER=0

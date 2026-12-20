@@ -90,7 +90,6 @@ async def desktop_control(command: DesktopControl, request: Request):
 
 def encode_frame(image: np.ndarray) -> bytes:
     frame = Image.fromarray(image)
-    frame.thumbnail((544, 544), Image.Resampling.BILINEAR)
     with BytesIO() as data:
         frame.save(data, 'JPEG', quality=88, subsampling=0)
         return data.getvalue()

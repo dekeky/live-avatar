@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,7 @@ class Character:
 
 class CharacterCatalog:
     def __init__(self, root: Path):
+        self._cache_locks = {}
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
 
@@ -136,17 +138,33 @@ class CharacterCatalog:
             width, height = image.size
             still = np.array(image.convert('RGB'))
         dest = character.directory(self.root) / ('idle.npy' if kind == 'idle' else 'body.npy')
-        cached = self._read_loop(dest, height, width)
-        if cached is not None:
-            return cached
-        frames = extract_loop(self.path(character, kind), width, height, fps)
-        if frames is None or len(frames) < 1:
-            return still[None, ...]
-        tmp = dest.with_suffix('.tmp.npy')
-        np.save(tmp, frames)
-        tmp.replace(dest)
-        loaded = self._read_loop(dest, height, width)
-        return still[None, ...] if loaded is None else loaded
+        source = self.path(character, kind)
+        stamp = dest.with_suffix('.cache.json')
+        lock = self._cache_locks.setdefault(dest, threading.Lock())
+        with lock:
+            stat = source.stat()
+            version = [2, fps, stat.st_mtime_ns, stat.st_size]
+            try:
+                if json.loads(stamp.read_text(encoding='utf-8')) == version:
+                    cached = self._read_loop(dest, height, width)
+                    if cached is not None:
+                        return cached
+            except (OSError, ValueError):
+                pass
+            tmp = dest.with_name(f'{dest.stem}-{uuid.uuid4().hex}.tmp.npy')
+            try:
+                frames = extract_loop(source, width, height, fps, dest=tmp)
+                if frames is None or not len(frames):
+                    return still[None, ...]
+                if not isinstance(frames, np.memmap):
+                    np.save(tmp, frames)
+                del frames  # close the mapped temp file before renaming on Windows
+                tmp.replace(dest)
+                stamp.write_text(json.dumps(version), encoding='utf-8')
+            finally:
+                tmp.unlink(missing_ok=True)
+            loaded = self._read_loop(dest, height, width)
+            return still[None, ...] if loaded is None else loaded
 
     def load_idle(self, character: Character, fps: int) -> np.ndarray:
         return self.load_loop(character, fps, kind='idle')

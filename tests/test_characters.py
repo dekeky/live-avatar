@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
-from avatar.protocol import MAX_VIDEO
+from avatar.protocol import DEFAULT_SPEED, MAX_SPEED, MAX_VIDEO, MIN_SPEED
 
 
 def jpeg_bytes(width=400, height=300, color='#336699'):
@@ -198,7 +198,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(editor.status_code, 200)
         self.assertIn('id="viewport"', studio.text)
         self.assertLess(studio.text.index('id="script-form"'), studio.text.index('id="viewport"'))
-        for element in ('zoom', 'zoom-out', 'zoom-in'):
+        for element in ('zoom', 'zoom-out', 'zoom-in', 'speed', 'speed-value'):
             self.assertIn(f'id="{element}"', studio.text)
         self.assertNotIn('id="character-form"', studio.text)
         self.assertNotIn('id="character-form"', catalog.text)
@@ -226,6 +226,12 @@ class ApiTests(unittest.TestCase):
         config = self.client.get('/api/config')
         self.assertEqual(config.status_code, 200, config.text)
         self.assertEqual(config.json()['maxVideo'], MAX_VIDEO)
+
+    def test_config_includes_speed_bounds(self):
+        payload = self.client.get('/api/config').json()
+        self.assertEqual(payload['minSpeed'], MIN_SPEED)
+        self.assertEqual(payload['maxSpeed'], MAX_SPEED)
+        self.assertEqual(payload['defaultSpeed'], DEFAULT_SPEED)
 
     def test_session_unknown_character_id(self):
         for endpoint in ('/ws/session', '/ws/agent-session'):

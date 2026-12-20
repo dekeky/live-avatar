@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>数字人口播台</title>
   <link rel="stylesheet" href="/static/style.css?v=20261205-preview-800">
-  <script defer src="/static/studio.js?v=20261205-preview-800"></script>
+  <script defer src="/static/studio.js?v=20261220-interrupt"></script>
 </head>
 <body>
   <main class="studio">
@@ -35,9 +35,34 @@
               <output id="character-count" for="script"></output>
             </div>
           </div>
-          <div class="form-row">
+          <div class="form-row form-row-three">
             <div class="field"><label for="speaker">音色</label><select id="speaker" disabled></select></div>
             <div class="field"><label for="language">语言</label><select id="language" disabled></select></div>
+            <div class="field speed-field">
+              <div class="label-row">
+                <label for="speed">语速</label>
+                <output id="speed-value" for="speed" aria-live="polite">1.0×</output>
+              </div>
+              <div class="speed-control">
+                <input id="speed" type="range" min="0.5" max="2" value="1" step="0.1" list="speed-marks" disabled
+                       aria-valuemin="0.5" aria-valuemax="2" aria-valuenow="1" aria-valuetext="1.0× 正常">
+                <datalist id="speed-marks">
+                  <option value="0.5" label="0.5×"></option>
+                  <option value="0.8" label="0.8×"></option>
+                  <option value="1" label="1.0×"></option>
+                  <option value="1.1" label="1.1×"></option>
+                  <option value="1.2" label="1.2×"></option>
+                  <option value="1.5" label="1.5×"></option>
+                  <option value="2" label="2.0×"></option>
+                </datalist>
+                <div class="speed-scale" aria-hidden="true">
+                  <span>0.5×</span>
+                  <span>1.0×</span>
+                  <span>1.5×</span>
+                  <span>2.0×</span>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="field">
             <span id="character-label">形象</span>

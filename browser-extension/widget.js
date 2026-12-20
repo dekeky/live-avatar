@@ -1,5 +1,5 @@
 import { detectConversation, watchReplies } from '../web/agent-avatar/conversations.js';
-import { PreviewSession } from '../web/media/preview-session.js';
+import { PreviewSession, filterScriptText } from '../web/media/preview-session.js';
 import { WebAvatar } from '../web/media/web-avatar.js';
 import { mountAvatarLayout } from './avatar-layout.js';
 
@@ -231,6 +231,7 @@ export function startAgentWidget(api) {
     const watch = stopWatching;
     await setup;
     if (watch !== stopWatching || !config) return;
+    text = filterScriptText(text).trim();
     let reply = queue.find((item) => item.id === id);
     if (cancelled) {
       if (!reply) return;
@@ -250,7 +251,22 @@ export function startAgentWidget(api) {
   }
 
   function pump() {
-    if (!stopWatching || playing) return;
+    if (!stopWatching) return;
+    const active = queue[0];
+    if (playing) {
+      if (active?.cancelled && !active.cancelling) {
+        active.cancelling = true;
+        if (session?.continuous) session.cancel();
+      } else if (active?.streaming && !active.finished && !active.cancelling) {
+        for (const part of splitReply(active.pending, config.maxText || 3000)) session.append(part);
+        active.pending = '';
+        if (active.done) {
+          active.finished = true;
+          session.finish();
+        }
+      }
+      return;
+    }
     while (queue[0]?.done && !queue[0].pending) {
       const reply = queue.shift();
       if (!reply.cancelled) setStatus('已播报 ' + (++spoken) + ' 条新回复');
@@ -269,7 +285,10 @@ export function startAgentWidget(api) {
       reply.pending = rest.join('\n');
       playing = true;
       if (video.muted && !needsAudio) playWithAudio();
-      session.speak({ text, speaker, language: 'Auto' });
+      reply.streaming = Boolean(session.continuous && (!reply.done || rest.length));
+      reply.finished = false;
+      session.speak({ text, speaker, language: 'Auto' }, reply.streaming);
+      if (reply.streaming) pump();
       if (!needsAudio) setStatus('正在播报 Agent 回复');
     }
   }
@@ -277,7 +296,8 @@ export function startAgentWidget(api) {
   function mediaEvent(current, event) {
     if (session !== current) return;
     if (event.type === 'status' && event.stage === 'preview') pump();
-    if (event.type === 'done') {
+    if (event.type === 'done' || event.type === 'cancelled') {
+      if (queue[0]) queue[0].streaming = false;
       playing = false;
       pump();
     }

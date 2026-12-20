@@ -2,6 +2,8 @@
 
 本地把「文稿 → 语音 → 贴头口型视频 → 浏览器播放」串成一条实时口播链路。贴头只生成头部口型，再贴回角色身体画面，不必全身推理。
 
+优云智算（CompShare）镜像用法见 [README-优云智算镜像.md](./README-优云智算镜像.md)。
+
 ---
 
 ## 1. 系统定位
@@ -106,7 +108,7 @@ PowerShell：`$env:AVATAR_MODE = 'demo'` 后再跑 uvicorn。
 
 ## 6. 常用环境变量
 
-复制 `.env.example` 为 `.env`，路径建议写绝对路径。
+`scripts/start-gpu-services.sh` 读取 `.env`。使用 `deploy-server.sh` 时请在启动前导出需要的环境变量。路径建议写绝对路径。
 
 | 变量 | 用途 |
 | --- | --- |
@@ -121,8 +123,52 @@ PowerShell：`$env:AVATAR_MODE = 'demo'` 后再跑 uvicorn。
 
 ---
 
-## 7. 已知注意点
+## 7. 口播性能和故障定位
 
-1. 扩展信令写的是 `/ws/agent-avatar`，后端实际是 `/ws/agent-session`，对外部署通常要靠反向代理对齐
-2. 仓库内扩展默认指向示例主机，自建需改地址后重新 `python scripts/build-agent-avatar-extension.py web/agent-avatar/build`
-3. 当前 WebRTC 未内置 STUN/TURN，依赖公网可达 + UDP 直连
+服务按“流式语音 → 有状态变速 → 口型推理 → 局部贴图 → WebRTC”并行处理。正常语速和变速共用一条流水线。变速会同时改变音高。缓存只保存音频和已融合的头部区域，发送时再合成完整画面。
+
+| 可调参数 | 默认值 | 作用 |
+| --- | --- | --- |
+| `AVATAR_PREBUFFER_MS` | 1920 | 正式语音达到目标后起播，短文在生成完成时立即放行 |
+| `AVATAR_QUEUE_MS` | 3840 | 已生成口播的目标时长上限，至少留出预缓冲加一批的空间 |
+| `AVATAR_QUEUE_MIB` | 128 | 待播视频队列的内存预算，单个超大分块仍可通过。解码映射、在途任务和编码器另计 |
+| `AVATAR_RTC_VIDEO_BITRATE` | 3000000 | 初始视频码率，单位为 bit/s |
+| `AVATAR_RTC_VIDEO_BITRATE_MIN` / `AVATAR_RTC_VIDEO_BITRATE_MAX` | 500000 / 8000000 | 编码器可调整的码率范围 |
+| `AVATAR_RTC_PACING_MS` | 24 | 单帧视频分包的目标时间上限，单位为毫秒。设为 0 可切回 aiortc 原生发送与码率反馈处理 |
+| `AVATAR_GPU_PROFILE` | 0 | 设为 1 恢复 FlashHead 逐步同步计时 |
+
+音视频共用 WebRTC BUNDLE 连接和采样时钟，各自使用 RTP 包。预览启动时为编码预留两帧时间（25 FPS 时为 80 毫秒），后续只预编码下一帧。视频首包开始发送时放行对应时段的音频，视频其余分包按大小分散到当前帧内，迟到时自动缩短窗口。Windows 仅在平滑发送期间请求 1 毫秒计时精度。
+
+浏览器提供 REMB 带宽反馈时，下降的估计值立即交给编码器。目标变化超过 10% 后，两秒内暂缓上调，之后按新反馈恢复。已编码帧保持不变。没有 REMB 时沿用初始视频码率。预览关闭后，日志 `WebRTC pacing` 中的 `spread` 为实际分开发送的帧数，`late` 为没有剩余发包时间的帧数，`remb` 为收到的有效带宽反馈次数，`held` 为暂缓的升码率次数。升级 aiortc 后需复测回环和分包时序，因为平滑发送依赖其内部接口。
+
+更新已有服务时，用运行网页服务的 Python 环境执行 `python -m pip install -r requirements.txt` 和 `python scripts/prepare-flashhead.py vendor/SoulX-FlashHead`，然后重启 TTS 和网页服务。若 FlashHead 位于其他路径，传入对应的源码目录。安装脚本会自动尝试应用计时补丁，遇到不匹配的上游版本时保留原实现。
+
+角色缓存首次使用时会重新生成。FFmpeg 直接写入临时 NPY 文件，完成后再替换缓存。单个视频最多缓存 45 秒或 4 GiB，以先达到的条件为准。按 25 FPS 计算，1080 × 1440 的 30 秒视频约占 3.26 GiB 磁盘，更新时还要保留原缓存的空间。
+
+- Studio 预览下方显示接收端帧率和最近一秒的丢包率。悬停可查看视频实际接收码率、音视频抖动、音频累计丢包、累计丢帧和冻结次数。接收码率随画面内容变化，可能低于编码目标。浏览器不提供逐帧展示回调时显示解码帧率。
+- 每次口播结束后，服务日志的 `Playback` 行记录推理与贴图耗时的第 95 百分位、队列峰值、断流次数、取帧最大间隔和过期视频跳帧数。
+- 若 `underruns` 增加，先比较每批生成耗时与媒体时长，再检查 TTS 日志。持续慢于实时播放时，增加缓存只能推迟停顿。若发送稳定但接收端丢包或冻结，优先检查网络带宽及客户端解码。
+
+### 连续口播与浏览器插件
+
+服务支持 `/ws/session`、`/ws/agent-session` 和 `/ws/agent-avatar`。新版客户端在收到 `meta.continuous=true` 后，可在同一次会话中依次发送以下消息。
+
+```json
+{"type":"speak","continuous":true,"request":{"text":"第一段。","speed":1.2}}
+{"type":"append","text":"第二段。"}
+{"type":"finish"}
+```
+
+一轮回复只触发一次 `done`。中途可发 `{"type":"cancel"}`，收到 `cancelled` 后可复用连接。普通单次 `speak` 仍按原协议自动结束。连续模式中，等待新文本约 45 秒后会自动收尾。若扩展安装 ID 与仓库清单中的密钥不一致，可用 `AVATAR_EXTENSION_ID` 指定允许的扩展 ID。
+
+重新打包可执行 `python scripts/build-agent-avatar-extension.py web/agent-avatar/build`。自建服务请同时核对扩展中的服务器地址、主机权限和反向代理路径。公网 WebRTC 仍需要 UDP 直连。
+
+### 本地验证
+
+```bash
+python -m unittest discover -s tests
+node --test tests/streaming.test.mjs
+python scripts/playback-smoke.py
+```
+
+回环测试在本机连接两个 WebRTC 端点，覆盖实际编码、UDP 收发、解码、取消重播与变速追加。它使用演示音频和画面，无需 GPU，不测公网链路或真实模型吞吐。
